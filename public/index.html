@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TrackMania Nations Forever — Static Browser WASM Port</title>
+  <style>
+    :root {
+      --bg: #080d16;
+      --panel: #0f1726;
+      --border: #1e2d47;
+      --accent: #38bdf8;
+      --lime: #a3e635;
+      --text: #e2e8f0;
+      --muted: #8fa3bf;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      height: 44px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      gap: 10px;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      white-space: nowrap;
+    }
+    .badge {
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-weight: 600;
+    }
+    .stats {
+      display: flex;
+      gap: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .stats span b { color: var(--text); }
+    .controls {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-wrap: nowrap;
+    }
+    button, select, input[type="text"] {
+      background: #1a2740;
+      color: var(--text);
+      border: 1px solid #2b3f63;
+      border-radius: 5px;
+      padding: 5px 8px;
+      font-size: 12px;
+    }
+    button, select { cursor: pointer; transition: background 0.15s; }
+    button:hover, select:hover { background: #243656; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.primary {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #fff;
+      font-weight: 600;
+      padding: 8px 14px;
+      font-size: 13px;
+    }
+    button.primary:hover:not(:disabled) { background: #0369a1; }
+    button.ghost {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--muted);
+    }
+    button.ghost:hover:not(:disabled) { color: var(--text); border-color: #334c78; }
+    main {
+      flex: 1;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at center, #0e1726 0%, #05080f 100%);
+      overflow: hidden;
+    }
+    #glCanvas {
+      width: min(100%, calc((100vh - 74px) * var(--aspect, 16 / 9)));
+      height: auto;
+      aspect-ratio: var(--aspect, 16 / 9);
+      max-height: calc(100vh - 74px);
+      background: #000;
+      box-shadow: 0 12px 48px rgba(0, 0, 0, 0.75);
+      border: 1px solid var(--border);
+      cursor: crosshair;
+      display: block;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(8, 13, 22, 0.94);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      z-index: 10;
+      padding: 24px;
+    }
+    #overlay.hidden { display: none; }
+    .loader-box {
+      width: 540px;
+      max-width: 94vw;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .loader-title { font-size: 18px; font-weight: 700; color: #fff; }
+    .loader-sub { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .dropzone {
+      border: 1.5px dashed #334e7a;
+      background: #0a1220;
+      border-radius: 8px;
+      padding: 18px 14px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .dropzone-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .installed-card {
+      background: rgba(163, 230, 53, 0.08);
+      border: 1px solid rgba(163, 230, 53, 0.35);
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .installed-card.hidden, .dropzone.hidden, .relay-row.hidden { display: none; }
+    .installed-card b { color: var(--lime); }
+    .relay-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .relay-row input { flex: 1; }
+    .bar-bg {
+      height: 8px;
+      background: #080d16;
+      border-radius: 4px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--lime));
+      transition: width 0.12s linear;
+    }
+    #logBox {
+      height: 110px;
+      overflow-y: auto;
+      background: #060a12;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: #94a3b8;
+      white-space: pre-wrap;
+    }
+    .privacy-note {
+      font-size: 11px;
+      color: #64748b;
+      line-height: 1.4;
+    }
+    footer {
+      height: 28px;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 14px;
+      font-size: 11px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>TMNF WASM</span>
+      <span class="badge">Static · Bring Your Own Setup</span>
+    </div>
+    <div class="stats">
+      <span>FPS: <b id="stFps">0</b></span>
+      <span>MIPS: <b id="stMips">0</b></span>
+      <span>Draws: <b id="stDraws">0</b></span>
+      <span>Key: <b id="stLat">-</b></span>
+      <span>JIT: <b id="stJit">0</b></span>
+      <span>Shaders: <b id="stShaders">0/0</b></span>
+      <span>Tex: <b id="stTex">0</b></span>
+    </div>
+    <div class="controls">
+      <select id="selRes" title="Render Resolution">
+        <option value="1512x945" selected>1512×945 (16:10)</option>
+        <option value="1800x1125">1800×1125 (Hi-Res)</option>
+        <option value="1440x900">1440×900 (16:10)</option>
+        <option value="1280x800">1280×800 (16:10)</option>
+        <option value="1280x720">1280×720 HD (16:9)</option>
+        <option value="1600x900">1600×900 HD+ (16:9)</option>
+        <option value="1920x1080">1920×1080 FHD</option>
+        <option value="800x600">800×600 (4:3)</option>
+      </select>
+      <select id="selQuality" title="Graphics Quality Preset">
+        <option value="pc0">Low (PC0)</option>
+        <option value="pc1">Medium (PC1)</option>
+        <option value="pc2" selected>High (PC2 · 60+ FPS)</option>
+        <option value="pc3">Ultra (PC3 · Bloom)</option>
+      </select>
+      <select id="selAA" title="Antialiasing (WebGL2 MSAA)">
+        <option value="auto" selected>AA: Auto</option>
+        <option value="0">AA: Off</option>
+        <option value="2">AA: 2× MSAA</option>
+        <option value="4">AA: 4× MSAA</option>
+      </select>
+      <select id="selNet" title="Network Mode (Offline works with zero server; Online needs a relay)">
+        <option value="offline" selected>Mode: Offline</option>
+        <option value="online">Mode: Online (Relay)</option>
+      </select>
+      <button id="btnAudio">Sound: On</button>
+      <button id="btnFullscreen">Fullscreen</button>
+      <button id="btnPause">Pause</button>
+    </div>
+  </header>
+
+  <main>
+    <canvas id="glCanvas" width="1512" height="945"></canvas>
+    <div id="overlay">
+      <div class="loader-box">
+        <div class="loader-title">TrackMania Nations Forever (Clean-Room WASM)</div>
+        <div class="loader-sub" id="loadStatus">Checking local browser storage (OPFS)...</div>
+
+        <div class="dropzone" id="dropzone">
+          <div style="font-size:13px; color:#cbd5e1; font-weight:600;">
+            Drop <code>tmnationsforever_setup.exe</code> here
+          </div>
+          <div class="dropzone-actions">
+            <button id="btnPickExe" class="primary">Choose Setup .exe</button>
+            <button id="btnPickFolder">Or Select Installed Folder</button>
+          </div>
+          <input type="file" id="inputExe" accept=".exe" hidden />
+          <input type="file" id="inputFolder" webkitdirectory directory multiple hidden />
+          <div class="privacy-note">
+            No copyrighted game files are hosted on this site. Your installer is unpacked locally in your browser via WebAssembly (Inno Setup 5.2.3 + LZMA1 + MSZIP) and cached in OPFS for instant repeat launches.
+          </div>
+        </div>
+
+        <div class="installed-card hidden" id="installedCard">
+          <div>
+            <b>Game Ready (Cached in Browser OPFS)</b>
+            <div id="installedInfo" style="color:var(--muted); margin-top:2px;"></div>
+          </div>
+          <button id="btnReimport" class="ghost">Re-import / Clear</button>
+        </div>
+
+        <div class="relay-row hidden" id="relayRow">
+          <span>Relay URL:</span>
+          <input type="text" id="inputRelay" placeholder="http://127.0.0.1:8090 or https://your-relay.example.com" />
+        </div>
+
+        <div class="bar-bg"><div class="bar-fill" id="loadBar"></div></div>
+        <div id="logBox"></div>
+        <button class="primary" id="btnStart" disabled>Launch TrackMania in WebAssembly</button>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <span>Controls: Arrow Keys / WASD to drive · Enter = Respawn · Del = Restart · 1/2/3 = Camera · Mouse = Menus</span>
+    <span id="stInsn">0 insns</span>
+  </footer>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

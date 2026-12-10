@@ -1,0 +1,11 @@
+.DS_Store
+node_modules/
+dist/
+src/wasm/*.o
+*.exe
+*.dll
+*.pak
+*.gbx
+*.Gbx
+tmnf_game/
+.tmnf_userdata/

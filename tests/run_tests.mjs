@@ -1,0 +1,370 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { VirtualFS } from '../src/runtime/vfs.js';
+import { GuestMemory, MEM_SIZE, MEM_PAGES, HOST_RETURN_ADDR } from '../src/runtime/memory.js';
+import { TmWasmRuntime } from '../src/runtime/engine.js';
+import { DynamicX86Jit } from '../src/runtime/x86_jit.js';
+import { compileDx9ShaderToGlsl } from '../src/runtime/dx9_shader.js';
+import { decodeDXT1, decodeDXT5 } from '../src/runtime/dxt.js';
+import {
+  md5Bytes,
+  buildSkinsChecksumXmlFromEntries,
+  openInnoSetupInstaller,
+  extractCabFile,
+} from '../src/runtime/inno_extractor.js';
+import { buildManifestFromFileList } from '../src/runtime/opfs_store.js';
+import { createStaticServer } from '../scripts/dev_static.mjs';
+
+const ROOT = path.resolve('.');
+
+async function testCleanRoomAudit() {
+  const forbiddenNames = new Set([
+    'tm_recomp.c',
+    'tm_recomp.o',
+    'tmforever_image.wasm',
+    'tmforever_meta.json',
+    'tmforever.exe',
+    'd3dx9_30.dll',
+    'tmnationsforever_setup.exe',
+  ]);
+  const forbiddenExts = new Set(['.exe', '.dll', '.pak', '.gbx']);
+  const violations = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === '.git' || e.name === 'node_modules') continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else {
+        const low = e.name.toLowerCase();
+        const ext = path.extname(low);
+        if (forbiddenNames.has(low) || forbiddenExts.has(ext)) {
+          violations.push(path.relative(ROOT, full));
+        }
+      }
+    }
+  };
+  walk(ROOT);
+  assert.deepEqual(violations, [], `Found forbidden copyrighted artifacts: ${violations.join(', ')}`);
+  console.log('[PASS] Clean-room audit (0 copyrighted game binaries or recompiled game code)');
+}
+
+async function testWasmModules() {
+  const coreBytes = fs.readFileSync('public/wasm/x86_core.wasm');
+  const lzmaBytes = fs.readFileSync('public/wasm/lzma_dec.wasm');
+  assert.ok(WebAssembly.validate(coreBytes), 'x86_core.wasm valid');
+  assert.ok(WebAssembly.validate(lzmaBytes), 'lzma_dec.wasm valid');
+  assert.ok(coreBytes.length < 300 * 1024, `x86_core.wasm should be compact clean-room binary, got ${coreBytes.length}`);
+
+  const coreMod = new WebAssembly.Module(coreBytes);
+  const exports = new Set(WebAssembly.Module.exports(coreMod).map((e) => e.name));
+  for (const req of ['x86_init', 'x86_run', '__indirect_function_table', 'x86_jit_register', 'x86_jit_call', 'x86_step_one']) {
+    assert.ok(exports.has(req), `x86_core.wasm missing export ${req}`);
+  }
+  console.log(`[PASS] Clean-room WASM validation (x86_core.wasm=${(coreBytes.length / 1024).toFixed(1)} KB, lzma_dec.wasm=${(lzmaBytes.length / 1024).toFixed(1)} KB)`);
+}
+
+async function testDynamicX86JitExactness() {
+  const coreBytes = fs.readFileSync('public/wasm/x86_core.wasm');
+
+  async function runSnippet(codeBytes, initRegs, useJit) {
+    const wasmMemory = new WebAssembly.Memory({ initial: MEM_PAGES, maximum: MEM_PAGES });
+    const mem = new GuestMemory(wasmMemory);
+    const { instance } = await WebAssembly.instantiate(coreBytes, {
+      env: {
+        memory: wasmMemory,
+        js_sin: Math.sin, js_cos: Math.cos, js_tan: Math.tan,
+        js_atan2: Math.atan2, js_pow: Math.pow, js_log2: Math.log2,
+        js_fmod: (x, y) => x % y, js_now: () => 0, js_dispatch_thunk: () => 0,
+      },
+    });
+    const core = instance.exports;
+    core.x86_init(MEM_SIZE);
+
+    const entry = 0x00401000;
+    mem.u8.set(codeBytes, entry);
+    mem.esp = 0x03000000;
+    mem.push32(HOST_RETURN_ADDR);
+    mem.eip = entry;
+    if (initRegs.eax !== undefined) mem.eax = initRegs.eax;
+    if (initRegs.ecx !== undefined) mem.ecx = initRegs.ecx;
+    if (initRegs.edx !== undefined) mem.edx = initRegs.edx;
+    if (initRegs.ebx !== undefined) mem.ebx = initRegs.ebx;
+
+    if (useJit) {
+      const jit = new DynamicX86Jit({ mem, wasmCore: core, wasmMemory, symbols: null });
+      const compiled = jit.compileBatchSync([entry]);
+      assert.equal(compiled, 1, 'Expected test snippet to compile cleanly to WASM');
+    } else {
+      core.x86_set_recomp(0);
+    }
+
+    const stop = core.x86_run(1000000);
+    assert.equal(stop, 6, `Expected STOP_RET_HOST (6), got ${stop} (eip=0x${mem.eip.toString(16)})`);
+    return {
+      eax: mem.eax,
+      ecx: mem.ecx,
+      edx: mem.edx,
+      ebx: mem.ebx,
+      esp: mem.esp,
+      mem0: mem.r32(0x00500000),
+    };
+  }
+
+  // Test 1: Loop computing sum(i=1..1000) of (i * 3 ^ (i >> 1)) using ADD, IMUL, SHR, XOR, DEC, JNZ, MOV, STORE
+  // 00401000: 31 C0                 xor eax, eax
+  // 00401002: 31 DB                 xor ebx, ebx
+  // 00401004: B9 E8 03 00 00        mov ecx, 1000
+  // loop (00401009):
+  // 00401009: 6B D1 03              imul edx, ecx, 3
+  // 0040100C: 89 CE                 mov esi, ecx
+  // 0040100E: D1 EE                 shr esi, 1
+  // 00401010: 31 F2                 xor edx, esi
+  // 00401012: 01 D0                 add eax, edx
+  // 00401014: 43                    inc ebx
+  // 00401015: 49                    dec ecx
+  // 00401016: 75 F1                 jnz 00401009 (-15)
+  // 00401018: A3 00 00 50 00        mov [0x00500000], eax
+  // 0040101D: C3                    ret
+  const loopCode = Uint8Array.from([
+    0x31, 0xC0,
+    0x31, 0xDB,
+    0xB9, 0xE8, 0x03, 0x00, 0x00,
+    0x6B, 0xD1, 0x03,
+    0x89, 0xCE,
+    0xD1, 0xEE,
+    0x31, 0xF2,
+    0x01, 0xD0,
+    0x43,
+    0x49,
+    0x75, 0xF1,
+    0xA3, 0x00, 0x00, 0x50, 0x00,
+    0xC3,
+  ]);
+  const rInterp = await runSnippet(loopCode, {}, false);
+  const rJit = await runSnippet(loopCode, {}, true);
+  assert.deepEqual(rJit, rInterp, 'JIT loop result must match interpreter bit-for-bit');
+  assert.equal(rJit.ebx, 1000);
+
+  // Test 2: x87 FPU + SSE scalar float loop (computes sum of sqrt(i) stored as float bits in [0x00500000])
+  // 00401000: B9 0A 00 00 00        mov ecx, 10
+  // 00401005: 0F 57 C0              xorps xmm0, xmm0
+  // loop (00401008):
+  // 00401008: F3 0F 2A C9           cvtsi2ss xmm1, ecx
+  // 0040100C: F3 0F 51 C9           sqrtss xmm1, xmm1
+  // 00401010: F3 0F 58 C1           addss xmm0, xmm1
+  // 00401014: 49                    dec ecx
+  // 00401015: 75 F1                 jnz 00401008
+  // 00401017: BB 00 00 50 00        mov ebx, 0x00500000
+  // 0040101C: F3 0F 11 03           movss [ebx], xmm0
+  // 00401020: F3 0F 2C C0           cvttss2si eax, xmm0
+  // 00401024: C3                    ret
+  const sseCode = Uint8Array.from([
+    0xB9, 0x0A, 0x00, 0x00, 0x00,
+    0x0F, 0x57, 0xC0,
+    0xF3, 0x0F, 0x2A, 0xC9,
+    0xF3, 0x0F, 0x51, 0xC9,
+    0xF3, 0x0F, 0x58, 0xC1,
+    0x49,
+    0x75, 0xF1,
+    0xBB, 0x00, 0x00, 0x50, 0x00,
+    0xF3, 0x0F, 0x11, 0x03,
+    0xF3, 0x0F, 0x2C, 0xC0,
+    0xC3,
+  ]);
+  const sInterp = await runSnippet(sseCode, {}, false);
+  const sJit = await runSnippet(sseCode, {}, true);
+  assert.deepEqual(sJit, sInterp, 'JIT SSE float loop result must match interpreter bit-for-bit');
+  assert.equal(sJit.eax, 22); // floor(sum(sqrt(1..10))) = floor(22.468) = 22
+
+  console.log('[PASS] Clean-room Dynamic x86-32 -> WASM JIT (integer loop + SSE float loop bit-exact)');
+}
+
+async function testDecodersAndManifest() {
+  // MD5 RFC 1321 test vector: md5("abc") = 900150983cd24fb0d6963f7d28e17f72
+  const hex = Buffer.from(md5Bytes(new TextEncoder().encode('abc'))).toString('hex');
+  assert.equal(hex, '900150983cd24fb0d6963f7d28e17f72');
+
+  const xml = buildSkinsChecksumXmlFromEntries([
+    { path: 'GameData/Skins/Vehicles/StadiumCar/Test.zip', size: 12345, md5: md5Bytes(new TextEncoder().encode('abc')) },
+  ]);
+  assert.ok(xml.includes('<checksum>0x727FE1287D3F96D6B04FD23C98500190</checksum>'));
+  assert.ok(xml.includes('<size>12 345</size>'));
+
+  // Manifest builder
+  const mf = buildManifestFromFileList([
+    { path: 'TmForever.exe', size: 1000 },
+    { path: 'GameData/Menu/Test.gbx', size: 500 },
+  ]);
+  assert.ok(mf.files['tmforever.exe']);
+  assert.ok(mf.dirs['gamedata/menu']);
+  assert.equal(mf.bootFiles.length, 2);
+
+  // DXT1/DXT5 smoke
+  const dxt1 = new Uint8Array(8);
+  dxt1[0] = 0x00; dxt1[1] = 0xF8;
+  const rgba1 = decodeDXT1(dxt1, 0, 4, 4);
+  assert.equal(rgba1[0], 255);
+  assert.equal(rgba1[3], 255);
+  const dxt5 = new Uint8Array(16);
+  dxt5[0] = 0xFF; dxt5[1] = 0xFF;
+  const rgba5 = decodeDXT5(dxt5, 0, 4, 4);
+  assert.equal(rgba5[3], 255);
+
+  // DX9 shader compiler smoke (ps_2_0 mov oC0, v0)
+  const psWords = new Uint32Array([0xFFFF0200, 0x00000001, 0x800F0800, 0x90E40000, 0x0000FFFF]);
+  const compiled = compileDx9ShaderToGlsl(psWords);
+  assert.ok(compiled && compiled.glsl.includes('#version 300 es'));
+
+  console.log('[PASS] MD5, checksum XML, OPFS manifest, DXT1/DXT5, and DX9->GLSL compiler');
+}
+
+async function testStaticDistBundle() {
+  assert.ok(fs.existsSync('dist/index.html'), 'dist/index.html exists (run npm run build:pages)');
+  assert.ok(fs.existsSync('dist/sw.js'), 'dist/sw.js exists');
+  assert.ok(fs.existsSync('dist/.nojekyll'), 'dist/.nojekyll exists');
+
+  // Verify no hardcoded root-relative asset paths break GitHub Pages project subpaths
+  const html = fs.readFileSync('dist/index.html', 'utf8');
+  const mainJs = fs.readFileSync('dist/main.js', 'utf8');
+  assert.ok(html.includes('src="./main.js"'), 'index.html uses relative ./main.js');
+  assert.ok(!mainJs.includes("'/src/"), 'main.js must not hardcode root-relative /src/');
+  assert.ok(!mainJs.includes("'/public/"), 'main.js must not hardcode root-relative /public/');
+
+  // Serve dist/ under a simulated GitHub Pages project subpath (/tmnf-wasm-pages/)
+  const srv = createStaticServer(path.resolve('dist'), '/tmnf-wasm-pages');
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  try {
+    const r1 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/`);
+    assert.equal(r1.status, 200);
+    const r2 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/sw.js`);
+    assert.equal(r2.status, 200);
+    const r3 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/wasm/x86_core.wasm`);
+    assert.equal(r3.status, 200);
+    assert.equal(r3.headers.get('content-type'), 'application/wasm');
+    const r4 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/wasm/lzma_dec.wasm`);
+    assert.equal(r4.status, 200);
+    const r5 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/src/runtime/import_worker.js`);
+    assert.equal(r5.status, 200);
+  } finally {
+    srv.close();
+  }
+  console.log('[PASS] Static dist/ GitHub Pages subpath serving (/tmnf-wasm-pages/)');
+}
+
+async function testOptionalEndToEndSetupBoot() {
+  const setupExe = process.env.TMNF_SETUP_EXE;
+  if (!setupExe || !fs.existsSync(setupExe)) {
+    console.log('[SKIP] Full end-to-end installer extraction + TmForever.exe boot (set TMNF_SETUP_EXE=/path/to/tmnationsforever_setup.exe to run)');
+    return;
+  }
+
+  console.log(`[E2E] Testing full zero-server pipeline directly from ${setupExe}...`);
+  const lzmaWasm = fs.readFileSync('public/wasm/lzma_dec.wasm');
+  const coreBytes = fs.readFileSync('public/wasm/x86_core.wasm');
+
+  const fd = fs.openSync(setupExe, 'r');
+  const st = fs.fstatSync(fd);
+  const reader = {
+    size: st.size,
+    async readSlice(offset, length) {
+      const b = Buffer.alloc(length);
+      fs.readSync(fd, b, 0, length, offset);
+      return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    },
+  };
+
+  const t0 = performance.now();
+  const installer = await openInnoSetupInstaller(reader, lzmaWasm);
+  assert.ok(installer.files.length >= 1200, `Expected >=1200 files, got ${installer.files.length}`);
+
+  // Extract all files into an in-memory map (simulating OPFS without touching disk!)
+  const memFiles = new Map();
+  const fileList = [];
+  await installer.extractAll(async (relPath, bytes) => {
+    memFiles.set(relPath.toLowerCase(), bytes);
+    fileList.push({ path: relPath, size: bytes.length });
+  });
+  fs.closeSync(fd);
+  const extractSecs = ((performance.now() - t0) / 1000).toFixed(2);
+  console.log(`[E2E] Unpacked ${fileList.length} files (${(fileList.reduce((a, f) => a + f.size, 0) / 1048576).toFixed(1)} MB) from setup .exe in ${extractSecs}s`);
+
+  const exeBytes = memFiles.get('tmforever.exe');
+  const d3dx9Bytes = memFiles.get('d3dx9_30.dll');
+  const mapBytes = memFiles.get('tmforever.map');
+  assert.ok(exeBytes && exeBytes.length > 10000000, 'TmForever.exe extracted');
+  assert.ok(d3dx9Bytes && d3dx9Bytes.length > 2000000, 'd3dx9_30.dll extracted from MSZIP CAB');
+  const nadeoIni = new TextDecoder('latin1').decode(memFiles.get('nadeo.ini'));
+  assert.ok(nadeoIni.includes('Distro=MILIN'), 'Nadeo.ini patched with Distro=MILIN');
+
+  // Build in-memory disk backend from manifest (mirrors BrowserDiskBackend + OPFS)
+  const manifest = buildManifestFromFileList(fileList);
+  const disk = {
+    statSync(rel) {
+      const k = (rel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+      if (k === '' || manifest.dirs[k]) return { isDir: true, size: 0 };
+      const f = manifest.files[k];
+      return f ? { isDir: false, size: f.size } : null;
+    },
+    readFileSync(rel) {
+      const k = (rel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+      return memFiles.get(k) || null;
+    },
+    readRangeSync(rel, offset, length) {
+      const data = this.readFileSync(rel);
+      if (!data || offset >= data.length) return null;
+      return data.subarray(offset, Math.min(data.length, offset + length));
+    },
+    listDirSync(rel) {
+      const k = (rel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+      return manifest.dirs[k] || null;
+    },
+  };
+
+  const vfs = new VirtualFS(disk);
+  vfs.writeMemFile('C:\\Users\\Player\\Documents\\TmForever\\Config\\checksum.txt', installer.checksumXml);
+  const rt = new TmWasmRuntime({
+    vfs,
+    width: 1280,
+    height: 720,
+    quality: 'pc2',
+    online: false,
+    syncJit: true,
+    log: () => {},
+  });
+  await rt.init(coreBytes, exeBytes, {
+    d3dx9Bytes,
+    mapText: mapBytes ? new TextDecoder('latin1').decode(mapBytes) : null,
+  });
+
+  const tb = performance.now();
+  while (rt.d3d9.frames < 10 && rt.mem.insnCount < 2500000000) {
+    const res = rt.stepFrame(5000000);
+    assert.equal(res.status, 'running', `Unexpected runtime stop: ${JSON.stringify(res)}`);
+  }
+  const bootSecs = ((performance.now() - tb) / 1000).toFixed(2);
+  assert.ok(rt.d3d9.frames >= 10, `Expected >=10 rendered frames, got ${rt.d3d9.frames}`);
+  assert.ok(rt.d3d9.drawCalls > 100, `Expected >100 draw calls, got ${rt.d3d9.drawCalls}`);
+  assert.ok(rt.d3d9.shadersCreated.vs > 0 && rt.d3d9.shadersCreated.ps > 0, 'Compiled DX9 shaders');
+  assert.ok(rt.jit.totalFunctions > 0, 'Dynamic JIT compiled hot functions');
+  assert.equal(rt.unimplementedThunks.size, 0, `Unimplemented thunks: ${Array.from(rt.unimplementedThunks).join(', ')}`);
+
+  // Measure steady-state 100 frames
+  const f0 = rt.d3d9.frames;
+  const tf = performance.now();
+  while (rt.d3d9.frames < f0 + 100) {
+    const res = rt.stepFrame(5000000);
+    assert.equal(res.status, 'running');
+  }
+  const steadyFps = (100 / ((performance.now() - tf) / 1000)).toFixed(1);
+  console.log(`[PASS] End-to-end boot directly from tmnationsforever_setup.exe (${rt.d3d9.frames} frames, ${rt.d3d9.drawCalls} draws, ${rt.d3d9.shadersCreated.vs} VS / ${rt.d3d9.shadersCreated.ps} PS, ${rt.jit.totalFunctions} JIT funcs, boot=${bootSecs}s, steady=${steadyFps} FPS)`);
+}
+
+await testCleanRoomAudit();
+await testWasmModules();
+await testDynamicX86JitExactness();
+await testDecodersAndManifest();
+await testStaticDistBundle();
+await testOptionalEndToEndSetupBoot();
+console.log('\nALL TESTS PASSED.');
