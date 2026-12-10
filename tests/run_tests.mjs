@@ -231,26 +231,26 @@ async function testStaticDistBundle() {
   assert.ok(!mainJs.includes("'/src/"), 'main.js must not hardcode root-relative /src/');
   assert.ok(!mainJs.includes("'/public/"), 'main.js must not hardcode root-relative /public/');
 
-  // Serve dist/ under a simulated GitHub Pages project subpath (/tmnf-wasm-pages/)
-  const srv = createStaticServer(path.resolve('dist'), '/tmnf-wasm-pages');
+  // Serve dist/ under a simulated GitHub Pages project subpath (/tmnf-wasm/)
+  const srv = createStaticServer(path.resolve('dist'), '/tmnf-wasm');
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const port = srv.address().port;
   try {
-    const r1 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/`);
+    const r1 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm/`);
     assert.equal(r1.status, 200);
-    const r2 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/sw.js`);
+    const r2 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm/sw.js`);
     assert.equal(r2.status, 200);
-    const r3 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/wasm/x86_core.wasm`);
+    const r3 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm/wasm/x86_core.wasm`);
     assert.equal(r3.status, 200);
     assert.equal(r3.headers.get('content-type'), 'application/wasm');
-    const r4 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/wasm/lzma_dec.wasm`);
+    const r4 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm/wasm/lzma_dec.wasm`);
     assert.equal(r4.status, 200);
-    const r5 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm-pages/src/runtime/import_worker.js`);
+    const r5 = await fetch(`http://127.0.0.1:${port}/tmnf-wasm/src/runtime/import_worker.js`);
     assert.equal(r5.status, 200);
   } finally {
     srv.close();
   }
-  console.log('[PASS] Static dist/ GitHub Pages subpath serving (/tmnf-wasm-pages/)');
+  console.log('[PASS] Static dist/ GitHub Pages subpath serving (/tmnf-wasm/)');
 }
 
 async function testOptionalEndToEndSetupBoot() {

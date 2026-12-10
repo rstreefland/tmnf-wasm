@@ -36,7 +36,7 @@ npm run preview
 # Open http://127.0.0.1:8088/
 
 # Test GitHub Pages project subpath locally
-BASE_PATH=/tmnf-wasm-pages npm run preview
+BASE_PATH=/tmnf-wasm npm run preview
 
 # Run automated verification suite
 npm test

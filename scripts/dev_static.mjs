@@ -1,5 +1,5 @@
 // Pure static file server for testing dist/ locally (mimics GitHub Pages with zero backend APIs).
-// Supports optional BASE_PATH (e.g. BASE_PATH=/tmnf-wasm-pages) to test GitHub Pages project subpaths.
+// Supports optional BASE_PATH (e.g. BASE_PATH=/tmnf-wasm) to test GitHub Pages project subpaths.
 
 import http from 'node:http';
 import fs from 'node:fs';
