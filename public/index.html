@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TrackMania Nations Forever — Static Browser WASM Port</title>
+  <title>TrackMania Nations Forever — Browser WASM</title>
   <style>
     :root {
       --bg: #080d16;
@@ -13,7 +13,6 @@
       --lime: #a3e635;
       --text: #e2e8f0;
       --muted: #8fa3bf;
-      --danger: #f87171;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -26,48 +25,57 @@
       flex-direction: column;
     }
     header {
-      height: 44px;
+      height: 54px;
       background: var(--panel);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       justify-content: space-between;
       padding: 0 14px;
-      gap: 10px;
+      gap: 14px;
       font-size: 13px;
       flex-shrink: 0;
     }
-    .brand {
+    .brand-group {
       display: flex;
       align-items: center;
-      gap: 8px;
-      font-weight: 700;
-      letter-spacing: 0.4px;
+      gap: 14px;
       white-space: nowrap;
     }
-    .badge {
-      background: rgba(56, 189, 248, 0.16);
-      color: var(--accent);
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      font-size: 11px;
-      padding: 2px 7px;
-      border-radius: 4px;
-      font-weight: 600;
+    .brand {
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      font-size: 14px;
     }
-    .stats {
-      display: flex;
-      gap: 12px;
+    .fps-pill {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
       color: var(--muted);
-      white-space: nowrap;
+      background: #0a1220;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 4px 8px;
     }
-    .stats span b { color: var(--text); }
+    .fps-pill b { color: var(--lime); }
     .controls {
       display: flex;
-      gap: 6px;
-      align-items: center;
+      gap: 8px;
+      align-items: flex-end;
       flex-wrap: nowrap;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .field label {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--muted);
+      line-height: 1;
+      padding-left: 2px;
     }
     button, select, input[type="text"] {
       background: #1a2740;
@@ -76,10 +84,16 @@
       border-radius: 5px;
       padding: 5px 8px;
       font-size: 12px;
+      height: 28px;
     }
-    button, select { cursor: pointer; transition: background 0.15s; }
+    button, select { cursor: pointer; transition: background 0.15s, border-color 0.15s; }
     button:hover, select:hover { background: #243656; }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: var(--accent);
+      color: #fff;
+    }
     button.primary {
       background: #0284c7;
       border-color: #38bdf8;
@@ -87,6 +101,7 @@
       font-weight: 600;
       padding: 8px 14px;
       font-size: 13px;
+      height: auto;
     }
     button.primary:hover:not(:disabled) { background: #0369a1; }
     button.ghost {
@@ -105,16 +120,37 @@
       overflow: hidden;
     }
     #glCanvas {
-      width: min(100%, calc((100vh - 74px) * var(--aspect, 16 / 9)));
+      width: min(100%, calc((100vh - 54px) * var(--aspect, 16 / 9)));
       height: auto;
       aspect-ratio: var(--aspect, 16 / 9);
-      max-height: calc(100vh - 74px);
+      max-height: calc(100vh - 54px);
       background: #000;
       box-shadow: 0 12px 48px rgba(0, 0, 0, 0.75);
       border: 1px solid var(--border);
       cursor: crosshair;
       display: block;
     }
+    #statsOverlay {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      z-index: 5;
+      background: rgba(8, 13, 22, 0.84);
+      backdrop-filter: blur(6px);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      color: var(--muted);
+      display: grid;
+      grid-template-columns: auto auto;
+      gap: 4px 14px;
+      pointer-events: none;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    }
+    #statsOverlay.hidden { display: none; }
+    #statsOverlay b { color: var(--text); text-align: right; }
     #overlay {
       position: absolute;
       inset: 0;
@@ -129,7 +165,7 @@
     }
     #overlay.hidden { display: none; }
     .loader-box {
-      width: 540px;
+      width: 520px;
       max-width: 94vw;
       background: var(--panel);
       border: 1px solid var(--border);
@@ -140,12 +176,23 @@
       gap: 12px;
     }
     .loader-title { font-size: 18px; font-weight: 700; color: #fff; }
-    .loader-sub { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .about-copy {
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+    .about-copy a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .about-copy a:hover { text-decoration: underline; }
+    .loader-sub { font-size: 12px; color: var(--muted); line-height: 1.45; }
     .dropzone {
       border: 1.5px dashed #334e7a;
       background: #0a1220;
       border-radius: 8px;
-      padding: 18px 14px;
+      padding: 16px 14px;
       text-align: center;
       display: flex;
       flex-direction: column;
@@ -163,6 +210,7 @@
       flex-wrap: wrap;
       justify-content: center;
     }
+    .dropzone-actions button { height: auto; padding: 7px 12px; }
     .installed-card {
       background: rgba(163, 230, 53, 0.08);
       border: 1px solid rgba(163, 230, 53, 0.35);
@@ -198,7 +246,7 @@
       transition: width 0.12s linear;
     }
     #logBox {
-      height: 110px;
+      height: 105px;
       overflow-y: auto;
       background: #060a12;
       border: 1px solid var(--border);
@@ -209,67 +257,54 @@
       color: #94a3b8;
       white-space: pre-wrap;
     }
-    .privacy-note {
-      font-size: 11px;
-      color: #64748b;
-      line-height: 1.4;
-    }
-    footer {
-      height: 28px;
-      background: var(--panel);
-      border-top: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 14px;
-      font-size: 11px;
-      color: var(--muted);
-      flex-shrink: 0;
-    }
   </style>
 </head>
 <body>
   <header>
-    <div class="brand">
-      <span>TMNF WASM</span>
-      <span class="badge">Static · Bring Your Own Setup</span>
-    </div>
-    <div class="stats">
-      <span>FPS: <b id="stFps">0</b></span>
-      <span>MIPS: <b id="stMips">0</b></span>
-      <span>Draws: <b id="stDraws">0</b></span>
-      <span>Key: <b id="stLat">-</b></span>
-      <span>JIT: <b id="stJit">0</b></span>
-      <span>Shaders: <b id="stShaders">0/0</b></span>
-      <span>Tex: <b id="stTex">0</b></span>
+    <div class="brand-group">
+      <div class="brand">TMNF WASM</div>
+      <div class="fps-pill">FPS: <b id="stFps">0</b></div>
     </div>
     <div class="controls">
-      <select id="selRes" title="Render Resolution">
-        <option value="1512x945" selected>1512×945 (16:10)</option>
-        <option value="1800x1125">1800×1125 (Hi-Res)</option>
-        <option value="1440x900">1440×900 (16:10)</option>
-        <option value="1280x800">1280×800 (16:10)</option>
-        <option value="1280x720">1280×720 HD (16:9)</option>
-        <option value="1600x900">1600×900 HD+ (16:9)</option>
-        <option value="1920x1080">1920×1080 FHD</option>
-        <option value="800x600">800×600 (4:3)</option>
-      </select>
-      <select id="selQuality" title="Graphics Quality Preset">
-        <option value="pc0">Low (PC0)</option>
-        <option value="pc1">Medium (PC1)</option>
-        <option value="pc2" selected>High (PC2 · 60+ FPS)</option>
-        <option value="pc3">Ultra (PC3 · Bloom)</option>
-      </select>
-      <select id="selAA" title="Antialiasing (WebGL2 MSAA)">
-        <option value="auto" selected>AA: Auto</option>
-        <option value="0">AA: Off</option>
-        <option value="2">AA: 2× MSAA</option>
-        <option value="4">AA: 4× MSAA</option>
-      </select>
-      <select id="selNet" title="Network Mode (Offline works with zero server; Online needs a relay)">
-        <option value="offline" selected>Mode: Offline</option>
-        <option value="online">Mode: Online (Relay)</option>
-      </select>
+      <div class="field">
+        <label for="selRes">Resolution</label>
+        <select id="selRes" title="Render Resolution">
+          <option value="1512x945" selected>1512×945 (16:10)</option>
+          <option value="1800x1125">1800×1125 (Hi-Res)</option>
+          <option value="1440x900">1440×900 (16:10)</option>
+          <option value="1280x800">1280×800 (16:10)</option>
+          <option value="1280x720">1280×720 HD (16:9)</option>
+          <option value="1600x900">1600×900 HD+ (16:9)</option>
+          <option value="1920x1080">1920×1080 FHD</option>
+          <option value="800x600">800×600 (4:3)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="selQuality">Quality</label>
+        <select id="selQuality" title="Graphics Quality Preset">
+          <option value="pc0">Low (PC0)</option>
+          <option value="pc1">Medium (PC1)</option>
+          <option value="pc2" selected>High (PC2 · 60+ FPS)</option>
+          <option value="pc3">Ultra (PC3 · Bloom)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="selAA">Antialiasing</label>
+        <select id="selAA" title="WebGL2 MSAA">
+          <option value="auto" selected>Auto</option>
+          <option value="0">Off</option>
+          <option value="2">2× MSAA</option>
+          <option value="4">4× MSAA</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="selNet">Mode</label>
+        <select id="selNet" title="Network Mode">
+          <option value="offline" selected>Offline</option>
+          <option value="online">Online (Relay)</option>
+        </select>
+      </div>
+      <button id="btnStats" title="Toggle Advanced Stats Overlay">Advanced Stats</button>
       <button id="btnAudio">Sound: On</button>
       <button id="btnFullscreen">Fullscreen</button>
       <button id="btnPause">Pause</button>
@@ -278,9 +313,24 @@
 
   <main>
     <canvas id="glCanvas" width="1512" height="945"></canvas>
+
+    <div id="statsOverlay" class="hidden" aria-live="off">
+      <span>MIPS</span><b id="stMips">0</b>
+      <span>Draws</span><b id="stDraws">0</b>
+      <span>Key Latency</span><b id="stLat">-</b>
+      <span>JIT Funcs</span><b id="stJit">0</b>
+      <span>Shaders</span><b id="stShaders">0/0</b>
+      <span>Textures</span><b id="stTex">0</b>
+      <span>Instructions</span><b id="stInsn">0.0M</b>
+    </div>
+
     <div id="overlay">
       <div class="loader-box">
-        <div class="loader-title">TrackMania Nations Forever (Clean-Room WASM)</div>
+        <div class="loader-title">TrackMania Nations Forever</div>
+        <div class="about-copy">
+          Runs the unmodified Windows <code>TmForever.exe</code> directly in your browser using a clean-room x86-32 WebAssembly JIT, Direct3D 9 → WebGL2 renderer, and Web Audio. Your setup file is unpacked locally in your browser and never uploaded.
+          <a href="https://github.com/rstreefland/tmnf-wasm" target="_blank" rel="noopener noreferrer">Learn more on GitHub ↗</a>
+        </div>
         <div class="loader-sub" id="loadStatus">Checking local browser storage (OPFS)...</div>
 
         <div class="dropzone" id="dropzone">
@@ -293,14 +343,11 @@
           </div>
           <input type="file" id="inputExe" accept=".exe" hidden />
           <input type="file" id="inputFolder" webkitdirectory directory multiple hidden />
-          <div class="privacy-note">
-            No copyrighted game files are hosted on this site. Your installer is unpacked locally in your browser via WebAssembly (Inno Setup 5.2.3 + LZMA1 + MSZIP) and cached in OPFS for instant repeat launches.
-          </div>
         </div>
 
         <div class="installed-card hidden" id="installedCard">
           <div>
-            <b>Game Ready (Cached in Browser OPFS)</b>
+            <b>Game Ready (Cached Locally)</b>
             <div id="installedInfo" style="color:var(--muted); margin-top:2px;"></div>
           </div>
           <button id="btnReimport" class="ghost">Re-import / Clear</button>
@@ -313,15 +360,10 @@
 
         <div class="bar-bg"><div class="bar-fill" id="loadBar"></div></div>
         <div id="logBox"></div>
-        <button class="primary" id="btnStart" disabled>Launch TrackMania in WebAssembly</button>
+        <button class="primary" id="btnStart" disabled>Launch TrackMania</button>
       </div>
     </div>
   </main>
-
-  <footer>
-    <span>Controls: Arrow Keys / WASD to drive · Enter = Respawn · Del = Restart · 1/2/3 = Camera · Mouse = Menus</span>
-    <span id="stInsn">0 insns</span>
-  </footer>
 
   <script type="module" src="./main.js"></script>
 </body>

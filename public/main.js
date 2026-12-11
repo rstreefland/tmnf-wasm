@@ -19,6 +19,8 @@ const loadStatus = document.getElementById('loadStatus');
 const loadBar = document.getElementById('loadBar');
 const logBox = document.getElementById('logBox');
 const btnStart = document.getElementById('btnStart');
+const btnStats = document.getElementById('btnStats');
+const statsOverlay = document.getElementById('statsOverlay');
 const btnAudio = document.getElementById('btnAudio');
 const btnFullscreen = document.getElementById('btnFullscreen');
 const btnPause = document.getElementById('btnPause');
@@ -127,6 +129,12 @@ function setProgress(pct, text) {
   loadBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
   if (text) loadStatus.textContent = text;
 }
+
+btnStats?.addEventListener('click', () => {
+  if (!statsOverlay) return;
+  const open = statsOverlay.classList.toggle('hidden') === false;
+  btnStats.classList.toggle('active', open);
+});
 
 btnAudio.addEventListener('click', () => {
   muted = !muted;
@@ -489,7 +497,7 @@ async function launch() {
         }
         stShaders.textContent = `${runtime.d3d9.shadersCreated.vs}/${runtime.d3d9.shadersCreated.ps}`;
         stTex.textContent = String(runtime.d3d9.texturesCreated);
-        stInsn.textContent = `${(insns / 1e6).toFixed(1)}M insns`;
+        if (stInsn) stInsn.textContent = `${(insns / 1e6).toFixed(1)}M`;
         lastTs = now;
         lastInsns = insns;
         lastFrames = frames;
