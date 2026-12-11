@@ -130,6 +130,12 @@
       cursor: crosshair;
       display: block;
     }
+    main:fullscreen #glCanvas,
+    main:-webkit-full-screen #glCanvas {
+      width: min(100vw, calc(100vh * var(--aspect, 16 / 9)));
+      max-height: 100vh;
+      border: none;
+    }
     #statsOverlay {
       position: absolute;
       top: 12px;
@@ -311,10 +317,11 @@
     </div>
   </header>
 
-  <main>
+  <main id="stage">
     <canvas id="glCanvas" width="1512" height="945"></canvas>
 
     <div id="statsOverlay" class="hidden" aria-live="off">
+      <span>FPS</span><b id="stAdvFps" style="color:var(--lime);">0</b>
       <span>MIPS</span><b id="stMips">0</b>
       <span>Draws</span><b id="stDraws">0</b>
       <span>Key Latency</span><b id="stLat">-</b>

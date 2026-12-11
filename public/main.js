@@ -13,6 +13,7 @@ import {
   clearInstalledGameData,
 } from './src/runtime/opfs_store.js';
 
+const stage = document.getElementById('stage');
 const canvas = document.getElementById('glCanvas');
 const overlay = document.getElementById('overlay');
 const loadStatus = document.getElementById('loadStatus');
@@ -41,6 +42,7 @@ const relayRow = document.getElementById('relayRow');
 const inputRelay = document.getElementById('inputRelay');
 
 const stFps = document.getElementById('stFps');
+const stAdvFps = document.getElementById('stAdvFps');
 const stMips = document.getElementById('stMips');
 const stDraws = document.getElementById('stDraws');
 const stLat = document.getElementById('stLat');
@@ -143,7 +145,8 @@ btnAudio.addEventListener('click', () => {
 });
 
 btnFullscreen.addEventListener('click', () => {
-  if (!document.fullscreenElement) canvas.requestFullscreen?.();
+  const target = stage || canvas;
+  if (!document.fullscreenElement) target.requestFullscreen?.();
   else document.exitFullscreen?.();
 });
 
@@ -483,7 +486,9 @@ async function launch() {
         const dt = (now - lastTs) / 1000;
         const insns = runtime.mem.insnCount;
         const frames = runtime.d3d9.frames;
-        stFps.textContent = ((frames - lastFrames) / dt).toFixed(1);
+        const fpsStr = ((frames - lastFrames) / dt).toFixed(1);
+        stFps.textContent = fpsStr;
+        if (stAdvFps) stAdvFps.textContent = fpsStr;
         stMips.textContent = (((insns - lastInsns) / 1e6) / dt).toFixed(1);
         stDraws.textContent = String(runtime.d3d9.drawCalls);
         if (stLat) {
