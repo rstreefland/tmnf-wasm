@@ -23,9 +23,20 @@ jobs:
 
       - name: Download & set up Cosmopolitan toolchain (cosmocc)
         run: |
+          set -euo pipefail
           mkdir -p /tmp/cosmocc
           curl -fSL https://cosmo.zip/pub/cosmocc/cosmocc.zip -o /tmp/cosmocc.zip
           unzip -q /tmp/cosmocc.zip -d /tmp/cosmocc
+          chmod +x /tmp/cosmocc/bin/* || true
+          # Install APE binfmt_misc loader on Linux runner so APE binaries execute natively
+          if [ -f /tmp/cosmocc/bin/ape-x86_64.elf ]; then
+            sudo cp /tmp/cosmocc/bin/ape-x86_64.elf /usr/bin/ape
+            sudo chmod +x /usr/bin/ape
+            sudo sh -c 'echo -1 > /proc/sys/fs/binfmt_misc/cli' 2>/dev/null || true
+            sudo sh -c 'echo -1 > /proc/sys/fs/binfmt_misc/status' 2>/dev/null || true
+            sudo sh -c 'echo ":APE:M::MZqFpD::/usr/bin/ape:" > /proc/sys/fs/binfmt_misc/register' 2>/dev/null || true
+            sudo sh -c 'echo ":APE-jart:M::jartsr::/usr/bin/ape:" > /proc/sys/fs/binfmt_misc/register' 2>/dev/null || true
+          fi
           echo "/tmp/cosmocc/bin" >> "$GITHUB_PATH"
           /tmp/cosmocc/bin/cosmocc --version
 
