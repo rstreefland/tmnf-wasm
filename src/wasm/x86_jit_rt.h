@@ -14,15 +14,16 @@
 
 typedef void (*JitFn)(CpuState * __restrict c, uint64_t stop_insn, int depth);
 
-#define JIT_HT_BITS   15u
-#define JIT_HT_SIZE   (1u << JIT_HT_BITS) /* 32768 slots */
+#define JIT_HT_BITS   16u
+#define JIT_HT_SIZE   (1u << JIT_HT_BITS) /* 65536 slots */
 #define JIT_HT_MASK   (JIT_HT_SIZE - 1u)
 #define JIT_BLACKLIST 0xFFFFFFFFu
 
-#define HOT_TBL_SIZE  4096u
+#define HOT_TBL_SIZE  16384u
 #define HOT_TBL_MASK  (HOT_TBL_SIZE - 1u)
-#define HOT_THRESHOLD 128u
-#define HOT_Q_SIZE    1024u
+#define HOT_THRESHOLD 16u
+#define OSR_THRESHOLD 256u
+#define HOT_Q_SIZE    4096u
 #define HOT_Q_MASK    (HOT_Q_SIZE - 1u)
 
 static uint32_t g_jit_keys[JIT_HT_SIZE];
@@ -41,7 +42,7 @@ static inline uint32_t jit_hash(uint32_t eip) {
 
 static inline uint32_t jit_lookup(uint32_t eip) {
     uint32_t idx = jit_hash(eip);
-    for (uint32_t probe = 0u; probe < 8u; probe++) {
+    for (uint32_t probe = 0u; probe < 16u; probe++) {
         uint32_t pos = (idx + probe) & JIT_HT_MASK;
         uint32_t k = g_jit_keys[pos];
         if (k == eip) return g_jit_slots[pos];
@@ -50,18 +51,18 @@ static inline uint32_t jit_lookup(uint32_t eip) {
     return 0u;
 }
 
-static inline void jit_note_hot(uint32_t eip) {
-    uint32_t h = ((eip * 2654435761u) >> 20u) & HOT_TBL_MASK;
+static inline void jit_note_hot_thresh(uint32_t eip, uint16_t thresh) {
+    uint32_t h = ((eip * 2654435761u) >> 18u) & HOT_TBL_MASK;
     if (g_hot_eips[h] != eip) {
         g_hot_eips[h] = eip;
         g_hot_hits[h] = 1u;
         return;
     }
     uint16_t hits = g_hot_hits[h];
-    if (hits < HOT_THRESHOLD) {
+    if (hits < thresh) {
         hits++;
         g_hot_hits[h] = hits;
-        if (hits == HOT_THRESHOLD) {
+        if (hits == thresh) {
             uint32_t next = (g_hot_qtail + 1u) & HOT_Q_MASK;
             if (next != g_hot_qhead) {
                 g_hot_queue[g_hot_qtail] = eip;
@@ -71,11 +72,15 @@ static inline void jit_note_hot(uint32_t eip) {
     }
 }
 
+static inline void jit_note_hot(uint32_t eip) {
+    jit_note_hot_thresh(eip, HOT_THRESHOLD);
+}
+
 __attribute__((export_name("x86_jit_register")))
 int x86_jit_register(uint32_t eip, uint32_t slot) {
     if (eip == 0u || slot == 0u) return 0;
     uint32_t idx = jit_hash(eip);
-    for (uint32_t probe = 0u; probe < 8u; probe++) {
+    for (uint32_t probe = 0u; probe < 16u; probe++) {
         uint32_t pos = (idx + probe) & JIT_HT_MASK;
         uint32_t k = g_jit_keys[pos];
         if (k == 0u || k == eip) {
@@ -90,6 +95,11 @@ int x86_jit_register(uint32_t eip, uint32_t slot) {
 __attribute__((export_name("x86_jit_blacklist")))
 int x86_jit_blacklist(uint32_t eip) {
     return x86_jit_register(eip, JIT_BLACKLIST);
+}
+
+__attribute__((export_name("x86_jit_pending")))
+uint32_t x86_jit_pending(void) {
+    return (g_hot_qtail - g_hot_qhead) & HOT_Q_MASK;
 }
 
 __attribute__((export_name("x86_jit_pop_hot")))
@@ -128,8 +138,33 @@ static volatile JitFn g_jit_anchor = jit_dummy_anchor;
 
 __attribute__((export_name("x86_jit_call")))
 void x86_jit_call(CpuState *c, uint32_t target_eip, uint32_t ret_eip, uint64_t stop_insn, int depth) {
+    /* Fast-path 1: Native in-WASM HLE stub (0F 3F <id>) — works for BOTH 0x40xxxx and 0x191xxxx! */
+    if (target_eip + 3u < c->mem_limit && mem_r8(c, target_eip) == 0x0Fu && mem_r8(c, target_eip + 1u) == 0x3Fu) {
+        uint8_t hle_id = mem_r8(c, target_eip + 2u);
+        c->eip = target_eip + 3u;
+        exec_hle_op(c, hle_id);
+        if (c->eip == ret_eip || c->stop_reason != STOP_LIMIT || c->insn_count >= stop_insn) {
+            return;
+        }
+        x86_exec_until(c, ret_eip, stop_insn, depth + 1);
+        return;
+    }
+    /* Fast-path 2: Win32/COM thunk call directly without entering interpreter loop */
+    if (target_eip >= THUNK_BASE_ADDR && target_eip < THUNK_END_ADDR) {
+        c->eip = target_eip;
+        c->thunk_id = (target_eip - THUNK_BASE_ADDR) / THUNK_STRIDE;
+        if (js_dispatch_thunk()) {
+            c->stop_reason = STOP_YIELD;
+            return;
+        }
+        if (c->eip == ret_eip || c->stop_reason != STOP_LIMIT || c->insn_count >= stop_insn) {
+            return;
+        }
+        x86_exec_until(c, ret_eip, stop_insn, depth + 1);
+        return;
+    }
     c->eip = target_eip;
-    if (depth < 32 && target_eip >= 0x00401000u && target_eip < THUNK_BASE_ADDR) {
+    if (depth < 384 && target_eip >= 0x00401000u && target_eip < THUNK_BASE_ADDR) {
         uint32_t slot = jit_lookup(target_eip);
         if (slot != 0u && slot != JIT_BLACKLIST) {
             ((JitFn)(uintptr_t)slot)(c, stop_insn, depth + 1);
@@ -145,12 +180,12 @@ void x86_jit_call(CpuState *c, uint32_t target_eip, uint32_t ret_eip, uint64_t s
 }
 
 /* Fast single-entry dispatch for interpreter -> JIT transition */
-static inline int jit_try_exec_d(CpuState *c, uint64_t stop_insn, int depth) {
+static inline int jit_try_exec_d(CpuState *c, uint64_t stop_insn, int depth, uint16_t thresh) {
     uint32_t eip = c->eip;
     if (eip < 0x00401000u || eip >= THUNK_BASE_ADDR) return 0;
     uint32_t slot = jit_lookup(eip);
     if (slot == 0u) {
-        jit_note_hot(eip);
+        jit_note_hot_thresh(eip, thresh);
         return 0;
     }
     if (slot == JIT_BLACKLIST) return 0;

@@ -135,6 +135,7 @@ export class WebGL2D3D9Renderer {
     this.programs = new Map();
     this.progIntCache = new Map();
     this.compiledShaders = new Map();
+    this._glShaderCache = new Map(); // `${type}:${src}` -> WebGLShader (reused across programs!)
     this.fbos = new Map();
     this._fvfCache = new Map();
     this._vsConstViews = new Map();
@@ -815,6 +816,34 @@ ${body.join('\n')}
     return { glsl, samplers };
   }
 
+  // Kick off background GPU shader compilation as soon as CreateVertexShader/CreatePixelShader runs
+  // (avoids synchronous 1+ second shader-compile stalls on the first rendered frame of a track!)
+  precompileShader(kind, obj) {
+    if (!obj || !obj.tokens) return;
+    const key = kind + obj.id;
+    let info = this.compiledShaders.get(key);
+    if (!info) {
+      info = compileDx9ShaderToGlsl(obj.tokens);
+      this.compiledShaders.set(key, info);
+    }
+    if (!info || !info.glsl) return;
+    const gl = this.gl;
+    const type = kind === 'v' ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER;
+    this._getOrCompileShaderAsync(type, info.glsl);
+  }
+
+  _getOrCompileShaderAsync(type, src) {
+    const cacheKey = `${type}:${src}`;
+    const existing = this._glShaderCache.get(cacheKey);
+    if (existing) return existing;
+    const gl = this.gl;
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    this._glShaderCache.set(cacheKey, sh);
+    return sh;
+  }
+
   _compileShaderStage(type, src) {
     const gl = this.gl;
     const sh = gl.createShader(type);
@@ -913,24 +942,40 @@ ${body.join('\n')}
       samplers = ffp.samplers;
     }
 
-    let vs = this._compileShaderStage(gl.VERTEX_SHADER, vsSrc);
-    let ps = this._compileShaderStage(gl.FRAGMENT_SHADER, psSrc);
-    if (!vs) { vs = this._compileShaderStage(gl.VERTEX_SHADER, this._getFfpVsSource(isRhw, isBgraColor)); vcCount = 0; }
-    if (!ps) {
-      const fb = this._getFfpPsSource(ffpCfg || this._getFfpTssConfig(dev), alphaTest);
-      ps = this._compileShaderStage(gl.FRAGMENT_SHADER, fb.glsl);
-      samplers = fb.samplers;
-      pcCount = 0;
-    }
+    // Reuse cached / asynchronously precompiled WebGLShader objects (zero synchronous COMPILE_STATUS stall!)
+    let vs = this._getOrCompileShaderAsync(gl.VERTEX_SHADER, vsSrc);
+    let ps = this._getOrCompileShaderAsync(gl.FRAGMENT_SHADER, psSrc);
 
-    const prog = gl.createProgram();
+    let prog = gl.createProgram();
     gl.attachShader(prog, vs);
     gl.attachShader(prog, ps);
     gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-      console.warn('[WebGL2] Link error:', gl.getProgramInfoLog(prog));
-      this.programs.set(key, null);
-      return null;
+      // Slow fallback path: check which stage failed and fall back to FFP cleanly
+      if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+        this.stats.shaderErrors++;
+        if (this.stats.shaderErrors <= 10) console.warn('[WebGL2] VS compile error:', gl.getShaderInfoLog(vs));
+        vs = this._compileShaderStage(gl.VERTEX_SHADER, this._getFfpVsSource(isRhw, isBgraColor));
+        vcCount = 0;
+      }
+      if (!gl.getShaderParameter(ps, gl.COMPILE_STATUS)) {
+        this.stats.shaderErrors++;
+        if (this.stats.shaderErrors <= 10) console.warn('[WebGL2] PS compile error:', gl.getShaderInfoLog(ps));
+        const fb = this._getFfpPsSource(ffpCfg || this._getFfpTssConfig(dev), alphaTest);
+        ps = this._compileShaderStage(gl.FRAGMENT_SHADER, fb.glsl);
+        samplers = fb.samplers;
+        pcCount = 0;
+      }
+      gl.deleteProgram(prog);
+      prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, ps);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        console.warn('[WebGL2] Link error:', gl.getProgramInfoLog(prog));
+        this.programs.set(key, null);
+        return null;
+      }
     }
     const boundSamplers = [];
     gl.useProgram(prog);

@@ -94,7 +94,7 @@ async function testDynamicX86JitExactness() {
     if (useJit) {
       const jit = new DynamicX86Jit({ mem, wasmCore: core, wasmMemory, symbols: null });
       const compiled = jit.compileBatchSync([entry]);
-      assert.equal(compiled, 1, 'Expected test snippet to compile cleanly to WASM');
+      assert.ok(compiled >= 1, 'Expected test snippet to compile cleanly to WASM');
     } else {
       core.x86_set_recomp(0);
     }
@@ -177,7 +177,64 @@ async function testDynamicX86JitExactness() {
   assert.deepEqual(sJit, sInterp, 'JIT SSE float loop result must match interpreter bit-for-bit');
   assert.equal(sJit.eax, 22); // floor(sum(sqrt(1..10))) = floor(22.468) = 22
 
-  console.log('[PASS] Clean-room Dynamic x86-32 -> WASM JIT (integer loop + SSE float loop bit-exact)');
+  // Test 3: JIT v3 features — bulk-memory REP STOSD/MOVSD, BSF/BSR, 16-bit MOV/CMP, IDIV, FISTP m16, FNSTCW,
+  //         FS: segment load, and leaf-call co-compilation/inlining
+  // Main at 0x00401000, leaf helper at 0x00401080:
+  //   leaf: mov eax, [esp+4]; shl eax, 1; add eax, 7; ret 4
+  const v3Main = Uint8Array.from([
+    0xFC,                               // cld
+    0xBF, 0x00, 0x00, 0x50, 0x00,       // mov edi, 0x00500000
+    0xB8, 0x34, 0x12, 0x00, 0x00,       // mov eax, 0x1234
+    0xB9, 0x04, 0x00, 0x00, 0x00,       // mov ecx, 4
+    0xF3, 0xAB,                         // rep stosd
+    0xBE, 0x00, 0x00, 0x50, 0x00,       // mov esi, 0x00500000
+    0xBF, 0x20, 0x00, 0x50, 0x00,       // mov edi, 0x00500020
+    0xB9, 0x04, 0x00, 0x00, 0x00,       // mov ecx, 4
+    0xF3, 0xA5,                         // rep movsd
+    0x66, 0xB8, 0x10, 0x00,             // mov ax, 0x10
+    0x0F, 0xBC, 0xD8,                   // bsf ebx, eax  -> 4
+    0x0F, 0xBD, 0xC8,                   // bsr ecx, eax  -> 4
+    0x01, 0xCB,                         // add ebx, ecx  -> 8
+    0xB8, 0x64, 0x00, 0x00, 0x00,       // mov eax, 100
+    0x99,                               // cdq
+    0xB9, 0x07, 0x00, 0x00, 0x00,       // mov ecx, 7
+    0xF7, 0xF9,                         // idiv ecx      -> eax=14, edx=2
+    0x01, 0xD0,                         // add eax, edx  -> 16
+    0x01, 0xD8,                         // add eax, ebx  -> 24
+    0x50,                               // push eax
+    0xE8, 0x3E, 0x00, 0x00, 0x00,       // call 0x00401080 -> (24*2 + 7) = 55
+    0xA3, 0x00, 0x00, 0x50, 0x00,       // mov [0x00500000], eax
+    0x64, 0x8B, 0x15, 0x00, 0x00, 0x00, 0x00, // mov edx, fs:[0]
+    0xD9, 0x7C, 0x24, 0xFC,             // fnstcw [esp-4]
+    0xDB, 0x05, 0x00, 0x00, 0x50, 0x00, // fild dword ptr [0x00500000]
+    0xDF, 0x5C, 0x24, 0xFA,             // fistp word ptr [esp-6]
+    0x0F, 0xB7, 0x5C, 0x24, 0xFA,       // movzx ebx, word ptr [esp-6] -> 55
+    0xC3,                               // ret
+  ]);
+  const v3Leaf = Uint8Array.from([
+    0x8B, 0x44, 0x24, 0x04,             // mov eax, [esp+4]
+    0xD1, 0xE0,                         // shl eax, 1
+    0x83, 0xC0, 0x07,                   // add eax, 7
+    0xC2, 0x04, 0x00,                   // ret 4
+  ]);
+  const v3Buf = new Uint8Array(0x90);
+  v3Buf.set(v3Main, 0);
+  v3Buf.set(v3Leaf, 0x80);
+  // Patch call rel32 target exactly to 0x401080
+  const callIdx = v3Main.indexOf(0xE8);
+  const rel = 0x80 - (callIdx + 5);
+  v3Buf[callIdx + 1] = rel & 0xFF;
+  v3Buf[callIdx + 2] = (rel >> 8) & 0xFF;
+  v3Buf[callIdx + 3] = (rel >> 16) & 0xFF;
+  v3Buf[callIdx + 4] = (rel >> 24) & 0xFF;
+
+  const v3Interp = await runSnippet(v3Buf, {}, false);
+  const v3Jit = await runSnippet(v3Buf, {}, true);
+  assert.deepEqual(v3Jit, v3Interp, 'JIT v3 extended opcodes + leaf inlining must match interpreter bit-for-bit');
+  assert.equal(v3Jit.eax, 55);
+  assert.equal(v3Jit.ebx, 55);
+
+  console.log('[PASS] Clean-room Dynamic x86-32 -> WASM JIT (integer loop + SSE + bulk-memory/FPU/FS:/leaf-inline bit-exact)');
 }
 
 async function testDecodersAndManifest() {

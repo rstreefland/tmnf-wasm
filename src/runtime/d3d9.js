@@ -906,7 +906,9 @@ export function registerD3D9(runtime) {
   // Vertex Shaders & Constants
   M(91, 'CreateVertexShader', 2, (s, devPtr) => {
     const tokens = readShaderTokens(mem.arg(1));
-    const ptr = com.createObject('IDirect3DVertexShader9', { devPtr, tokens, id: ++d3d.shadersCreated.vs });
+    const obj = { devPtr, tokens, id: ++d3d.shadersCreated.vs };
+    const ptr = com.createObject('IDirect3DVertexShader9', obj);
+    d3d.backend?.precompileShader?.('v', obj);
     mem.w32(mem.arg(2), ptr);
     return 0;
   });
@@ -976,7 +978,9 @@ export function registerD3D9(runtime) {
   // Pixel Shaders & Constants
   M(106, 'CreatePixelShader', 2, (s, devPtr) => {
     const tokens = readShaderTokens(mem.arg(1));
-    const ptr = com.createObject('IDirect3DPixelShader9', { devPtr, tokens, id: ++d3d.shadersCreated.ps });
+    const obj = { devPtr, tokens, id: ++d3d.shadersCreated.ps };
+    const ptr = com.createObject('IDirect3DPixelShader9', obj);
+    d3d.backend?.precompileShader?.('p', obj);
     mem.w32(mem.arg(2), ptr);
     return 0;
   });

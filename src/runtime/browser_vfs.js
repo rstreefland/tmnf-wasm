@@ -2,7 +2,8 @@
 // + lazy HTTP Range 64 KB paged reader (so scanning 150 MB of skin zips only fetches header/tail KB!)
 // + transparent full-file sync XHR fallback when full contiguous data is requested.
 
-const RANGE_PAGE_SIZE = 65536; // 64 KB sparse pages for large on-demand files
+const RANGE_PAGE_SIZE = 524288; // 512 KB sparse pages for large on-demand files (8x fewer sync XHRs)
+const WHOLE_FILE_OPFS_LIMIT = 4 * 1024 * 1024; // Read <= 4 MB OPFS files in one shot into RAM cache
 
 function encodeRelPath(p) {
   return p.split('/').map(encodeURIComponent).join('/');
@@ -54,30 +55,41 @@ export class BrowserDiskBackend {
     return null;
   }
 
-  async preloadFiles(relPaths, onProgress) {
+  async preloadFiles(relPaths, onProgress, options = {}) {
     let loaded = 0;
     const total = relPaths.length;
-    const concurrency = 16;
+    const concurrency = options.background ? 2 : 16;
+    const yieldEvery = options.background ? 1 : 0;
+    const maxBytes = options.maxBytes || Infinity;
+    let totalBytes = 0;
     let idx = 0;
     const worker = async () => {
       while (idx < relPaths.length) {
+        if (totalBytes >= maxBytes) break;
         const rel = relPaths[idx++];
         const key = rel.replace(/\\/g, '/').toLowerCase();
         const entry = this.files.get(key);
-        if (entry && !this.cache.has(key)) {
+        if (entry && !this.cache.has(key) && totalBytes + entry.size <= maxBytes) {
           try {
             const opfsFile = this.opfsFiles?.get(key);
             if (opfsFile) {
-              this.cache.set(key, new Uint8Array(await opfsFile.arrayBuffer()));
+              const buf = new Uint8Array(await opfsFile.arrayBuffer());
+              this.cache.set(key, buf);
               this.pages.delete(key);
+              totalBytes += buf.length;
             } else {
               const resp = await fetch(this._fileUrl(entry.path));
               if (resp.ok) {
-                this.cache.set(key, new Uint8Array(await resp.arrayBuffer()));
+                const buf = new Uint8Array(await resp.arrayBuffer());
+                this.cache.set(key, buf);
                 this.pages.delete(key);
+                totalBytes += buf.length;
               }
             }
           } catch {}
+          if (yieldEvery > 0) {
+            await new Promise((r) => setTimeout(r, 8));
+          }
         }
         loaded++;
         if (onProgress) onProgress(loaded, total, rel);
@@ -141,8 +153,9 @@ export class BrowserDiskBackend {
     const entry = this.files.get(key);
     if (!entry || offset >= entry.size) return null;
 
-    // Small files (<= 64 KB): fetch entire file once and cache
-    if (entry.size <= RANGE_PAGE_SIZE) {
+    // Small/medium files: fetch entire file once and cache (up to 4 MB for local OPFS files!)
+    const wholeLimit = this.opfsFiles?.has(key) ? WHOLE_FILE_OPFS_LIMIT : RANGE_PAGE_SIZE;
+    if (entry.size <= wholeLimit) {
       const full = this.readFileSync(relPath);
       if (!full) return null;
       return full.subarray(offset, Math.min(full.length, offset + length));

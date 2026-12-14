@@ -250,9 +250,14 @@ function decodeInsn(u8, pc, memLimit) {
       insn.modrm = decodeModRM(u8, p);
       return done('fallback', insn.modrm.next);
     }
-    // 0F A3 / 0F AB / 0F B3 / 0F BB / 0F BC / 0F BD / 0F C0 / 0F C1 / 0F B0 / 0F B1 / 0F C7
-    if (op2 === 0xA3 || op2 === 0xAB || op2 === 0xB3 || op2 === 0xBB ||
-        op2 === 0xBC || op2 === 0xBD || op2 === 0xC0 || op2 === 0xC1 ||
+    // 0F A3 BT, 0F BC BSF, 0F BD BSR
+    if (op2 === 0xA3 || op2 === 0xBC || op2 === 0xBD) {
+      insn.modrm = decodeModRM(u8, p);
+      return done((!op16 && !seg) ? (op2 === 0xA3 ? 'bt_rm' : 'bitscan') : 'fallback', insn.modrm.next);
+    }
+    // 0F AB / 0F B3 / 0F BB / 0F C0 / 0F C1 / 0F B0 / 0F B1 / 0F C7
+    if (op2 === 0xAB || op2 === 0xB3 || op2 === 0xBB ||
+        op2 === 0xC0 || op2 === 0xC1 ||
         op2 === 0xB0 || op2 === 0xB1 || op2 === 0xC7) {
       insn.modrm = decodeModRM(u8, p);
       return done('fallback', insn.modrm.next);
@@ -260,7 +265,7 @@ function decodeInsn(u8, pc, memLimit) {
     if (op2 === 0xBA) {
       insn.modrm = decodeModRM(u8, p);
       insn.imm = u8[insn.modrm.next];
-      return done('fallback', insn.modrm.next + 1);
+      return done((!op16 && !seg && insn.modrm.reg === 4) ? 'bt_imm' : 'fallback', insn.modrm.next + 1);
     }
     // SSE/SSE2 ops with ModRM
     if (op2 === 0x10 || op2 === 0x11 || op2 === 0x28 || op2 === 0x29 ||
@@ -289,20 +294,20 @@ function decodeInsn(u8, pc, memLimit) {
     return null;
   }
 
+  const segOk = (seg === 0 || seg === 0x64); // flat or fs:
+
   // ---- Single-byte opcodes ----
   // ALU r/m, r / r, r/m / al|eax, imm (0x00..0x3D)
   if ((op & 0xC4) === 0x00 && (op & 7) <= 5) {
     const sub = op & 7;
     if (sub <= 3) {
       insn.modrm = decodeModRM(u8, p);
-      const is8 = (sub & 1) === 0;
-      const canLift = !seg && (is8 || !op16);
-      return done(canLift ? 'alu_rm' : 'fallback', insn.modrm.next);
+      return done(segOk ? 'alu_rm' : 'fallback', insn.modrm.next);
     } else if (sub === 4) {
       insn.imm = u8[p++];
       return done('alu_imm_acc8', p);
     } else {
-      if (op16) { insn.imm = readU16(u8, p); p += 2; return done('fallback', p); }
+      if (op16) { insn.imm = readU16(u8, p); p += 2; return done('alu_imm_acc16', p); }
       insn.imm = readU32(u8, p); p += 4;
       return done('alu_imm_acc32', p);
     }
@@ -347,35 +352,34 @@ function decodeInsn(u8, pc, memLimit) {
   if (op === 0x80 || op === 0x82) {
     insn.modrm = decodeModRM(u8, p);
     insn.imm = u8[insn.modrm.next];
-    return done(seg ? 'fallback' : 'alu_rm_imm8', insn.modrm.next + 1);
+    return done(segOk ? 'alu_rm_imm8' : 'fallback', insn.modrm.next + 1);
   }
   if (op === 0x81) {
     insn.modrm = decodeModRM(u8, p);
-    if (op16) { insn.imm = readU16(u8, insn.modrm.next); return done('fallback', insn.modrm.next + 2); }
+    if (op16) { insn.imm = readU16(u8, insn.modrm.next); return done(segOk ? 'alu_rm_imm16' : 'fallback', insn.modrm.next + 2); }
     insn.imm = readU32(u8, insn.modrm.next);
-    return done(seg ? 'fallback' : 'alu_rm_imm32', insn.modrm.next + 4);
+    return done(segOk ? 'alu_rm_imm32' : 'fallback', insn.modrm.next + 4);
   }
   if (op === 0x83) {
     insn.modrm = decodeModRM(u8, p);
+    if (op16) { insn.imm = readS8(u8, insn.modrm.next) & 0xFFFF; return done(segOk ? 'alu_rm_imm16' : 'fallback', insn.modrm.next + 1); }
     insn.imm = readS8(u8, insn.modrm.next) >>> 0;
-    return done((op16 || seg) ? 'fallback' : 'alu_rm_imm32', insn.modrm.next + 1);
+    return done(segOk ? 'alu_rm_imm32' : 'fallback', insn.modrm.next + 1);
   }
   // TEST r/m, r (0x84/0x85)
   if (op === 0x84 || op === 0x85) {
     insn.modrm = decodeModRM(u8, p);
-    return done((seg || (op === 0x85 && op16)) ? 'fallback' : 'test_rm', insn.modrm.next);
+    return done(segOk ? 'test_rm' : 'fallback', insn.modrm.next);
   }
   // XCHG r/m, r (0x86/0x87)
   if (op === 0x86 || op === 0x87) {
     insn.modrm = decodeModRM(u8, p);
-    return done('fallback', insn.modrm.next);
+    return done((op === 0x87 && !op16 && !seg && !lock) ? 'xchg_rm' : 'fallback', insn.modrm.next);
   }
   // MOV r/m, r & MOV r, r/m (0x88..0x8B)
   if (op >= 0x88 && op <= 0x8B) {
     insn.modrm = decodeModRM(u8, p);
-    const is8 = (op & 1) === 0;
-    const canLift = !seg && (is8 || !op16);
-    return done(canLift ? 'mov_rm' : 'fallback', insn.modrm.next);
+    return done(segOk ? 'mov_rm' : 'fallback', insn.modrm.next);
   }
   // LEA r32, m (0x8D)
   if (op === 0x8D) {
@@ -385,7 +389,7 @@ function decodeInsn(u8, pc, memLimit) {
   // POP r/m32 (0x8F)
   if (op === 0x8F) {
     insn.modrm = decodeModRM(u8, p);
-    return done((op16 || seg || insn.modrm.reg !== 0) ? 'fallback' : 'pop_rm', insn.modrm.next);
+    return done((!op16 && segOk && insn.modrm.reg === 0) ? 'pop_rm' : 'fallback', insn.modrm.next);
   }
   // NOP (0x90) & XCHG eax, r32 (0x91..0x97)
   if (op === 0x90) return done('nop', p);
@@ -400,24 +404,27 @@ function decodeInsn(u8, pc, memLimit) {
   if (op >= 0xA0 && op <= 0xA3) {
     insn.imm = readU32(u8, p); p += 4;
     const is8 = (op & 1) === 0;
-    return done((!seg && (is8 || !op16)) ? 'mov_moffs' : 'fallback', p);
+    return done((segOk && (is8 || !op16)) ? 'mov_moffs' : 'fallback', p);
   }
-  // String ops (0xA4..0xA7, 0xAA..0xAF) -> step_one fallback (rare or handled by HLE)
+  // String ops: lift REP MOVSB/MOVSD/STOSB/STOSD natively with bulk-memory!
+  if ((op === 0xA4 || op === 0xA5 || op === 0xAA || op === 0xAB) && rep === 0xF3 && !op16 && !seg) {
+    return done('rep_str', p);
+  }
   if ((op >= 0xA4 && op <= 0xA7) || (op >= 0xAA && op <= 0xAF)) {
     return done('fallback', p);
   }
   // TEST AL/EAX, imm (0xA8 / 0xA9)
   if (op === 0xA8) { insn.imm = u8[p++]; return done('test_acc8', p); }
   if (op === 0xA9) {
-    if (op16) { insn.imm = readU16(u8, p); p += 2; return done('fallback', p); }
+    if (op16) { insn.imm = readU16(u8, p); p += 2; return done('test_acc16', p); }
     insn.imm = readU32(u8, p); p += 4;
     return done('test_acc32', p);
   }
   // MOV r8, imm8 (0xB0..0xB7)
   if (op >= 0xB0 && op <= 0xB7) { insn.imm = u8[p++]; return done('mov_r8_imm', p); }
-  // MOV r32, imm32 (0xB8..0xBF)
+  // MOV r16/r32, imm (0xB8..0xBF)
   if (op >= 0xB8 && op <= 0xBF) {
-    if (op16) { insn.imm = readU16(u8, p); p += 2; return done('fallback', p); }
+    if (op16) { insn.imm = readU16(u8, p); p += 2; return done('mov_r16_imm', p); }
     insn.imm = readU32(u8, p); p += 4;
     return done('mov_r32_imm', p);
   }
@@ -435,13 +442,13 @@ function decodeInsn(u8, pc, memLimit) {
   if (op === 0xC6) {
     insn.modrm = decodeModRM(u8, p);
     insn.imm = u8[insn.modrm.next];
-    return done((!seg && insn.modrm.reg === 0) ? 'mov_rm_imm8' : 'fallback', insn.modrm.next + 1);
+    return done((segOk && insn.modrm.reg === 0) ? 'mov_rm_imm8' : 'fallback', insn.modrm.next + 1);
   }
   if (op === 0xC7) {
     insn.modrm = decodeModRM(u8, p);
-    if (op16) { insn.imm = readU16(u8, insn.modrm.next); return done('fallback', insn.modrm.next + 2); }
+    if (op16) { insn.imm = readU16(u8, insn.modrm.next); return done((segOk && insn.modrm.reg === 0) ? 'mov_rm_imm16' : 'fallback', insn.modrm.next + 2); }
     insn.imm = readU32(u8, insn.modrm.next);
-    return done((!seg && insn.modrm.reg === 0) ? 'mov_rm_imm32' : 'fallback', insn.modrm.next + 4);
+    return done((segOk && insn.modrm.reg === 0) ? 'mov_rm_imm32' : 'fallback', insn.modrm.next + 4);
   }
   // LEAVE (0xC9)
   if (op === 0xC9) return done('leave', p);
@@ -478,24 +485,24 @@ function decodeInsn(u8, pc, memLimit) {
   }
   // WAIT / FWAIT (0x9B) / CLD / STD / CLC / STC
   if (op === 0x9B) return done('nop', p);
-  if (op === 0xFC || op === 0xFD || op === 0xF8 || op === 0xF9) return done('fallback', p);
+  if (op === 0xFC || op === 0xFD || op === 0xF8 || op === 0xF9) return done('flag_op', p);
   // Group 3: 0xF6 (8-bit) / 0xF7 (32-bit)
   if (op === 0xF6) {
     insn.modrm = decodeModRM(u8, p);
     if (insn.modrm.reg === 0 || insn.modrm.reg === 1) {
       insn.imm = u8[insn.modrm.next];
-      return done(seg ? 'fallback' : 'test_rm_imm8', insn.modrm.next + 1);
+      return done(segOk ? 'test_rm_imm8' : 'fallback', insn.modrm.next + 1);
     }
     return done('fallback', insn.modrm.next);
   }
   if (op === 0xF7) {
     insn.modrm = decodeModRM(u8, p);
     if (insn.modrm.reg === 0 || insn.modrm.reg === 1) {
-      if (op16) { insn.imm = readU16(u8, insn.modrm.next); return done('fallback', insn.modrm.next + 2); }
+      if (op16) { insn.imm = readU16(u8, insn.modrm.next); return done(segOk ? 'test_rm_imm16' : 'fallback', insn.modrm.next + 2); }
       insn.imm = readU32(u8, insn.modrm.next);
-      return done(seg ? 'fallback' : 'test_rm_imm32', insn.modrm.next + 4);
+      return done(segOk ? 'test_rm_imm32' : 'fallback', insn.modrm.next + 4);
     }
-    const ok = !seg && !op16 && (insn.modrm.reg === 2 || insn.modrm.reg === 3 || insn.modrm.reg === 4 || insn.modrm.reg === 5);
+    const ok = !seg && !op16 && (insn.modrm.reg >= 2 && insn.modrm.reg <= 7);
     return done(ok ? 'grp3_32' : 'fallback', insn.modrm.next);
   }
   // Group 4 (0xFE): INC/DEC r/m8
@@ -507,23 +514,202 @@ function decodeInsn(u8, pc, memLimit) {
   if (op === 0xFF) {
     insn.modrm = decodeModRM(u8, p);
     const r = insn.modrm.reg;
-    if (r === 2) return done(seg ? 'fallback' : 'call_rm', insn.modrm.next);
+    if (r === 2) return done(segOk ? 'call_rm' : 'fallback', insn.modrm.next);
     if (r === 4) return done('jmp_rm', insn.modrm.next); // indirect jmp exits JIT (e.g. switch table / tail call)
-    if (r === 6) return done((!seg && !op16) ? 'push_rm' : 'fallback', insn.modrm.next);
-    if (r === 0 || r === 1) return done((!seg && !op16) ? 'incdec_rm' : 'fallback', insn.modrm.next);
+    if (r === 6) return done((segOk && !op16) ? 'push_rm' : 'fallback', insn.modrm.next);
+    if (r === 0 || r === 1) return done((segOk && !op16) ? 'incdec_rm' : 'fallback', insn.modrm.next);
     return done('fallback', insn.modrm.next);
   }
 
   return null;
 }
 
+// ---- Flag Liveness Analysis ----
+const F_CF = 1;
+const F_PF = 2;
+const F_ZF = 4;
+const F_SF = 8;
+const F_OF = 16;
+const F_ALL = 31;
+
+const CC_USE_FLAGS = [
+  F_OF, F_OF,                   // 0:O, 1:NO
+  F_CF, F_CF,                   // 2:B, 3:AE
+  F_ZF, F_ZF,                   // 4:E, 5:NE
+  F_CF | F_ZF, F_CF | F_ZF,     // 6:BE, 7:A
+  F_SF, F_SF,                   // 8:S, 9:NS
+  F_PF, F_PF,                   // 10:P, 11:NP
+  F_SF | F_OF, F_SF | F_OF,     // 12:L, 13:GE
+  F_ZF | F_SF | F_OF, F_ZF | F_SF | F_OF, // 14:LE, 15:G
+];
+
+function insnFlagUseDef(ins) {
+  switch (ins.kind) {
+    case 'jcc':
+      return { use: CC_USE_FLAGS[(ins.op === 0x0F ? ins.op2 : ins.op) & 15], def: 0 };
+    case 'cmovcc':
+    case 'setcc':
+      return { use: CC_USE_FLAGS[ins.op2 & 15], def: 0 };
+    case 'alu_rm':
+    case 'alu_imm_acc8':
+    case 'alu_imm_acc16':
+    case 'alu_imm_acc32': {
+      const aop = (ins.op >> 3) & 7;
+      return { use: (aop === 2 || aop === 3) ? F_CF : 0, def: F_ALL };
+    }
+    case 'alu_rm_imm8':
+    case 'alu_rm_imm16':
+    case 'alu_rm_imm32': {
+      const aop = ins.modrm.reg;
+      return { use: (aop === 2 || aop === 3) ? F_CF : 0, def: F_ALL };
+    }
+    case 'incdec_r':
+    case 'incdec_rm':
+      return { use: 0, def: F_PF | F_ZF | F_SF | F_OF };
+    case 'test_rm':
+    case 'test_acc8':
+    case 'test_acc16':
+    case 'test_acc32':
+    case 'test_rm_imm8':
+    case 'test_rm_imm16':
+    case 'test_rm_imm32':
+      return { use: 0, def: F_ALL };
+    case 'imul_rm':
+    case 'imul_imm':
+      return { use: 0, def: F_CF | F_OF };
+    case 'grp3_32': {
+      const r = ins.modrm.reg;
+      if (r === 3) return { use: 0, def: F_ALL };
+      if (r === 4 || r === 5) return { use: 0, def: F_CF | F_OF };
+      return { use: 0, def: 0 };
+    }
+    case 'shift_imm':
+      return (ins.imm & 31) === 0 ? { use: 0, def: 0 } : { use: 0, def: F_ALL };
+    case 'shift_1cl':
+      return ins.op <= 0xD1 ? { use: 0, def: F_ALL } : { use: F_ALL, def: 0 };
+    case 'sahf':
+      return { use: 0, def: F_CF | F_PF | F_ZF | F_SF };
+    case 'flag_op':
+      return (ins.op === 0xF8 || ins.op === 0xF9) ? { use: 0, def: F_CF } : { use: 0, def: 0 };
+    case 'bitscan':
+      return { use: 0, def: F_ZF };
+    case 'bt_rm':
+    case 'bt_imm':
+      return { use: 0, def: F_CF };
+    case 'sse':
+      return (!ins.rep && (ins.op2 === 0x2E || ins.op2 === 0x2F)) ? { use: 0, def: F_ALL } : { use: 0, def: 0 };
+    case 'fpu': {
+      const m = ins.modrm;
+      if (m && m.isReg && ((ins.op === 0xDB || ins.op === 0xDF) && (m.reg === 5 || m.reg === 6))) {
+        return { use: 0, def: F_ALL };
+      }
+      // Conservative for rare unlifted FPU ops that may hit fallback
+      return { use: F_ALL, def: 0 };
+    }
+    case 'call_rel':
+    case 'call_rm':
+      return { use: 0, def: F_ALL };
+    case 'fallback':
+    case 'rep_str':
+      return { use: F_ALL, def: 0 };
+    default:
+      return { use: 0, def: 0 };
+  }
+}
+
+function computeFlagLiveness(cfg) {
+  const blocks = cfg.blocks;
+  const N = blocks.length;
+  // Determine which flags this function can ever modify
+  let writtenFlags = 0;
+  for (const b of blocks) {
+    for (const ins of b.insns) {
+      if (ins.kind === 'fallback' || ins.kind === 'fpu') {
+        writtenFlags = F_ALL;
+        break;
+      }
+      const ud = insnFlagUseDef(ins);
+      writtenFlags |= ud.def;
+    }
+    if (writtenFlags === F_ALL) break;
+  }
+  cfg.writtenFlags = writtenFlags;
+
+  // Compute block successors
+  const succs = new Array(N);
+  const exitsBlock = new Uint8Array(N);
+  for (let bi = 0; bi < N; bi++) {
+    const insns = blocks[bi].insns;
+    const last = insns[insns.length - 1];
+    const s = [];
+    if (!last) {
+      exitsBlock[bi] = 1;
+    } else if (last.kind === 'ret' || last.kind === 'jmp_rm' || last.kind === 'hle') {
+      exitsBlock[bi] = 1;
+    } else if (last.kind === 'jmp_rel') {
+      const ti = cfg.blockIndexByPc.get(last.target);
+      if (ti !== undefined) s.push(ti);
+      else exitsBlock[bi] = 1;
+    } else if (last.kind === 'jcc') {
+      const ti = cfg.blockIndexByPc.get(last.target);
+      if (ti !== undefined) s.push(ti);
+      else exitsBlock[bi] = 1;
+      const fi = cfg.blockIndexByPc.get(last.nextPc);
+      if (fi !== undefined) s.push(fi);
+      else exitsBlock[bi] = 1;
+    } else {
+      const fi = cfg.blockIndexByPc.get(last.nextPc);
+      if (fi !== undefined) s.push(fi);
+      else exitsBlock[bi] = 1;
+    }
+    succs[bi] = s;
+  }
+
+  // Iterative backward dataflow
+  const liveIn = new Uint8Array(N);
+  const liveOut = new Uint8Array(N);
+  let changed = true;
+  let iter = 0;
+  while (changed && iter++ < 32) {
+    changed = false;
+    for (let bi = N - 1; bi >= 0; bi--) {
+      let out = exitsBlock[bi] ? writtenFlags : 0;
+      for (const si of succs[bi]) out |= liveIn[si];
+      liveOut[bi] = out;
+      let cur = out;
+      const insns = blocks[bi].insns;
+      for (let i = insns.length - 1; i >= 0; i--) {
+        const ud = insnFlagUseDef(insns[i]);
+        cur = ud.use | (cur & ~ud.def);
+      }
+      if (cur !== liveIn[bi]) {
+        liveIn[bi] = cur;
+        changed = true;
+      }
+    }
+  }
+
+  // Stamp per-instruction liveAfter mask
+  for (let bi = 0; bi < N; bi++) {
+    let cur = liveOut[bi];
+    const insns = blocks[bi].insns;
+    for (let i = insns.length - 1; i >= 0; i--) {
+      insns[i].liveAfter = cur;
+      const ud = insnFlagUseDef(insns[i]);
+      cur = ud.use | (cur & ~ud.def);
+      insns[i].liveBefore = cur;
+    }
+  }
+  cfg.entryLiveFlags = liveIn[0];
+}
+
 // ---- CFG Discovery ----
 // Discovers basic blocks reachable from entryEip within [minAddr, maxAddr).
 function discoverCFG(u8, entryEip, memLimit, maxEndAddr = 0) {
-  const MAX_INSNS = 320;
-  const MAX_BLOCKS = 80;
+  const MAX_INSNS = 2400;
+  const MAX_BLOCKS = 512;
   const spanMin = entryEip;
-  const spanMax = maxEndAddr > entryEip ? Math.min(maxEndAddr, entryEip + 4096) : (entryEip + 2048);
+  const spanMax = maxEndAddr > entryEip ? Math.min(maxEndAddr, entryEip + 16384) : (entryEip + 8192);
 
   // First pass: decode all reachable instructions from entryEip
   const insnByPc = new Map();
@@ -563,7 +749,7 @@ function discoverCFG(u8, entryEip, memLimit, maxEndAddr = 0) {
     }
   }
 
-  if (totalInsns < 2) return null;
+  if (totalInsns < 1) return null;
 
   // Build sorted basic blocks
   const leaders = Array.from(blockLeaders)
@@ -600,41 +786,49 @@ function discoverCFG(u8, entryEip, memLimit, maxEndAddr = 0) {
     blocks.push({ idx: bi, startPc, insns });
   }
 
-  // Profitability filter: only JIT functions where native WASM beats sync-in/sync-out overhead
-  // (either contains a loop back-edge, or has >= 18 natively lifted instructions with >= 85% lift ratio
-  //  and minimal call/fallback crossings).
+  // Permissive profitability filter: lift tiny hot helpers (CFastBuffer::operator[], GetCount, etc.)
+  // AND large engine functions (track loaders, mesh builders, physics, D3D9 loops)
   let liftedCount = 0;
   let totalCount = 0;
-  let callCount = 0;
-  let hasLoop = false;
   for (const b of blocks) {
     for (const ins of b.insns) {
       totalCount++;
       if (ins.kind !== 'fallback') liftedCount++;
-      if (ins.kind === 'call_rel' || ins.kind === 'call_rm') callCount++;
-      if ((ins.kind === 'jcc' || ins.kind === 'jmp_rel') && ins.target <= ins.pc && blockIndexByPc.has(ins.target)) {
-        hasLoop = true;
-      }
     }
   }
-  const fallbackCount = totalCount - liftedCount;
-  if (totalCount < 10) return null;
-  if (liftedCount * 100 < totalCount * 85) return null;
-  if (!hasLoop && (liftedCount < 18 || callCount * 4 > liftedCount)) return null;
-  if (fallbackCount > 2 && !hasLoop) return null;
+  if (totalCount < 1) return null;
+  if (liftedCount * 100 < totalCount * 65) return null;
 
-  return { entryEip, blocks, blockIndexByPc, totalCount };
+  const cfg = { entryEip, blocks, blockIndexByPc, totalCount, writtenFlags: F_ALL, entryLiveFlags: F_ALL };
+  computeFlagLiveness(cfg);
+  return cfg;
 }
 
 // ---- WebAssembly Codegen Emitter for One Function ----
 class WasmFuncEmitter {
-  constructor(cfg, hleMap) {
+  constructor(cfg, hleMap, opts = null) {
     this.cfg = cfg;
     this.hleMap = hleMap; // Map<addr, hleId>
+    this.u8 = opts ? opts.u8 : null;
+    this.compiled = opts ? opts.compiled : null;   // Map<eip, tableSlot>
+    this.batchMap = opts ? opts.batchMap : null;   // Map<eip, batchIndex>
+    this.leafCfgs = opts ? opts.leafCfgs : null;   // Map<eip, single-block leaf CFG>
     this.b = new ByteBuf(1024);
     this.multiBlock = cfg.blocks.length > 1;
     this.depthToDispatch = 0;
     this.depthToExit = 0;
+  }
+
+  _lookupHle(addr) {
+    if (this.hleMap) {
+      const id = this.hleMap.get(addr);
+      if (id !== undefined) return id;
+    }
+    if (this.u8 && addr >= 0x400000 && addr + 2 < this.u8.length &&
+        this.u8[addr] === 0x0F && this.u8[addr + 1] === 0x3F) {
+      return this.u8[addr + 2];
+    }
+    return undefined;
   }
 
   // Raw WASM opcode helpers
@@ -660,6 +854,7 @@ class WasmFuncEmitter {
   store8(off = 0) { this.b.u8(0x3A); this.b.u8(0); this.b.uleb(off >>> 0); }
   store16(off = 0) { this.b.u8(0x3B); this.b.u8(0); this.b.uleb(off >>> 0); }
   call(fn) { this.b.u8(0x10); this.b.uleb(fn); }
+  callIndirect(typeIdx = 3, tblIdx = 0) { this.b.u8(0x11); this.b.uleb(typeIdx); this.b.uleb(tblIdx); }
   br(d) { this.b.u8(0x0C); this.b.uleb(d); }
   brIf(d) { this.b.u8(0x0D); this.b.uleb(d); }
   block(t = 0x40) { this.b.u8(0x02); this.b.u8(t); }
@@ -668,32 +863,42 @@ class WasmFuncEmitter {
   elseOp() { this.b.u8(0x05); }
   end() { this.b.u8(0x0B); }
 
-  // Sync GPRs + flags in from CpuState
-  emitSyncIn() {
+  // Sync GPRs + live flags in from CpuState
+  emitSyncIn(flagMask = F_ALL) {
     for (let r = 0; r < 8; r++) {
       this.getL(L_C); this.load32(OFF_GPR + r * 4); this.setL(L_EAX + r);
     }
-    this.getL(L_C); this.load32(OFF_EFLAGS); this.teeL(L_T0);
-    this.i32c(1); this.op(0x71); this.setL(L_CF);
-    this.getL(L_T0); this.i32c(0x40); this.op(0x71); this.i32c(0); this.op(0x47); this.setL(L_ZF);
-    this.getL(L_T0); this.i32c(0x80); this.op(0x71); this.i32c(0); this.op(0x47); this.setL(L_SF);
-    this.getL(L_T0); this.i32c(0x800); this.op(0x71); this.i32c(0); this.op(0x47); this.setL(L_OF);
-    this.getL(L_T0); this.i32c(0x04); this.op(0x71); this.i32c(0); this.op(0x47); this.setL(L_PF);
+    if (flagMask) {
+      this.getL(L_C); this.load32(OFF_EFLAGS); this.setL(L_T0);
+      if (flagMask & F_CF) { this.getL(L_T0); this.i32c(1); this.op(0x71); this.setL(L_CF); }
+      if (flagMask & F_ZF) { this.getL(L_T0); this.i32c(0x40); this.op(0x71); this.i32c(0); this.op(0x47); this.setL(L_ZF); }
+      if (flagMask & F_SF) { this.getL(L_T0); this.i32c(0x80); this.op(0x71); this.i32c(0); this.op(0x47); this.setL(L_SF); }
+      if (flagMask & F_OF) { this.getL(L_T0); this.i32c(0x800); this.op(0x71); this.i32c(0); this.op(0x47); this.setL(L_OF); }
+      if (flagMask & F_PF) { this.getL(L_T0); this.i32c(0x04); this.op(0x71); this.i32c(0); this.op(0x47); this.setL(L_PF); }
+    }
   }
 
-  // Sync GPRs + flags out to CpuState
-  emitSyncOut() {
+  // Sync GPRs + modified flags out to CpuState
+  emitSyncOut(flagMask = this.cfg.writtenFlags) {
     for (let r = 0; r < 8; r++) {
       this.getL(L_C); this.getL(L_EAX + r); this.store32(OFF_GPR + r * 4);
     }
-    this.getL(L_C);
-    this.getL(L_C); this.load32(OFF_EFLAGS); this.i32c(~0x8C5); this.op(0x71);
-    this.getL(L_CF); this.op(0x72);
-    this.getL(L_PF); this.i32c(2); this.op(0x74); this.op(0x72);
-    this.getL(L_ZF); this.i32c(6); this.op(0x74); this.op(0x72);
-    this.getL(L_SF); this.i32c(7); this.op(0x74); this.op(0x72);
-    this.getL(L_OF); this.i32c(11); this.op(0x74); this.op(0x72);
-    this.store32(OFF_EFLAGS);
+    if (flagMask) {
+      let clearBits = 0;
+      if (flagMask & F_CF) clearBits |= 0x001;
+      if (flagMask & F_PF) clearBits |= 0x004;
+      if (flagMask & F_ZF) clearBits |= 0x040;
+      if (flagMask & F_SF) clearBits |= 0x080;
+      if (flagMask & F_OF) clearBits |= 0x800;
+      this.getL(L_C);
+      this.getL(L_C); this.load32(OFF_EFLAGS); this.i32c(~clearBits); this.op(0x71);
+      if (flagMask & F_CF) { this.getL(L_CF); this.op(0x72); }
+      if (flagMask & F_PF) { this.getL(L_PF); this.i32c(2); this.op(0x74); this.op(0x72); }
+      if (flagMask & F_ZF) { this.getL(L_ZF); this.i32c(6); this.op(0x74); this.op(0x72); }
+      if (flagMask & F_SF) { this.getL(L_SF); this.i32c(7); this.op(0x74); this.op(0x72); }
+      if (flagMask & F_OF) { this.getL(L_OF); this.i32c(11); this.op(0x74); this.op(0x72); }
+      this.store32(OFF_EFLAGS);
+    }
   }
 
   emitAddInsnCount(n) {
@@ -714,8 +919,8 @@ class WasmFuncEmitter {
     this.br(this.depthToExit);
   }
 
-  // Push effective address of ModRM onto WASM stack
-  emitAddr(m) {
+  // Push effective address of ModRM onto WASM stack (with optional fs: segment base)
+  emitAddr(m, seg = 0) {
     let hasTerm = false;
     if (m.base >= 0) {
       this.getL(L_EAX + m.base);
@@ -730,6 +935,9 @@ class WasmFuncEmitter {
     if (m.disp !== 0 || !hasTerm) {
       this.i32c(m.disp);
       if (hasTerm) this.op(0x6A);
+    }
+    if (seg === 0x64) {
+      this.getL(L_C); this.load32(OFF_FS_BASE); this.op(0x6A);
     }
   }
 
@@ -756,110 +964,182 @@ class WasmFuncEmitter {
     }
   }
 
-  emitReadRm32(m) {
-    if (m.isReg) this.getL(L_EAX + m.rm);
-    else { this.emitAddr(m); this.load32(0); }
+  // Read/Set 16-bit register (low 16 bits of r32)
+  emitGetR16(r) {
+    this.getL(L_EAX + r); this.i32c(0xFFFF); this.op(0x71);
   }
-  emitReadRm8(m) {
+  emitSetR16(r) {
+    this.setL(L_T3);
+    this.getL(L_EAX + r); this.i32c(~0xFFFF); this.op(0x71);
+    this.getL(L_T3); this.i32c(0xFFFF); this.op(0x71);
+    this.op(0x72); this.setL(L_EAX + r);
+  }
+
+  emitReadRm32(m, seg = 0) {
+    if (m.isReg) this.getL(L_EAX + m.rm);
+    else { this.emitAddr(m, seg); this.load32(0); }
+  }
+  emitReadRm16(m, seg = 0) {
+    if (m.isReg) this.emitGetR16(m.rm);
+    else { this.emitAddr(m, seg); this.load16u(0); }
+  }
+  emitReadRm8(m, seg = 0) {
     if (m.isReg) this.emitGetR8(m.rm);
-    else { this.emitAddr(m); this.load8u(0); }
+    else { this.emitAddr(m, seg); this.load8u(0); }
   }
 
   // Compute parity flag of low byte of local `valLoc`
   emitSetPF(valLoc) {
-    // pf = 1 ^ (popcnt(val & 0xFF) & 1)
     this.getL(valLoc); this.i32c(0xFF); this.op(0x71);
-    this.op(0x69); // i32.popcnt! Single native WASM instruction!
+    this.op(0x69); // i32.popcnt
     this.i32c(1); this.op(0x71);
-    this.i32c(1); this.op(0x73); // xor 1
+    this.i32c(1); this.op(0x73);
     this.setL(L_PF);
   }
 
-  // Set ZF/SF/PF for 32-bit result in `resLoc`
-  emitSetZSP32(resLoc) {
-    this.getL(resLoc); this.op(0x45); this.setL(L_ZF); // i32.eqz
-    this.getL(resLoc); this.i32c(31); this.op(0x76); this.setL(L_SF); // shr_u 31
-    this.emitSetPF(resLoc);
+  // Set only the live ZF/SF/PF flags for 32/16/8-bit result in `resLoc`
+  emitSetZSP32(resLoc, live = F_ALL) {
+    if (live & F_ZF) { this.getL(resLoc); this.op(0x45); this.setL(L_ZF); }
+    if (live & F_SF) { this.getL(resLoc); this.i32c(31); this.op(0x76); this.setL(L_SF); }
+    if (live & F_PF) this.emitSetPF(resLoc);
   }
-  emitSetZSP8(resLoc) {
-    this.getL(resLoc); this.op(0x45); this.setL(L_ZF);
-    this.getL(resLoc); this.i32c(7); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_SF);
-    this.emitSetPF(resLoc);
+  emitSetZSP16(resLoc, live = F_ALL) {
+    if (live & F_ZF) { this.getL(resLoc); this.op(0x45); this.setL(L_ZF); }
+    if (live & F_SF) { this.getL(resLoc); this.i32c(15); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_SF); }
+    if (live & F_PF) this.emitSetPF(resLoc);
+  }
+  emitSetZSP8(resLoc, live = F_ALL) {
+    if (live & F_ZF) { this.getL(resLoc); this.op(0x45); this.setL(L_ZF); }
+    if (live & F_SF) { this.getL(resLoc); this.i32c(7); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_SF); }
+    if (live & F_PF) this.emitSetPF(resLoc);
   }
 
-  // Emit 32-bit ALU op (0=ADD,1=OR,2=ADC,3=SBB,4=AND,5=SUB,6=XOR,7=CMP)
-  // Inputs in L_T0 (a) and L_T1 (b); output in L_T2 (result).
-  emitAlu32(aluOp) {
+  // Emit 32-bit ALU op (0=ADD,1=OR,2=ADC,3=SBB,4=AND,5=SUB,6=XOR,7=CMP) with dead-flag elimination!
+  emitAlu32(aluOp, live = F_ALL) {
     if (aluOp === 0 || aluOp === 2) {
-      // ADD / ADC
-      this.getL(L_T0); this.op(0xAD); // i64.extend_i32_u
-      this.getL(L_T1); this.op(0xAD);
-      this.op(0x7C); // i64.add
-      if (aluOp === 2) { this.getL(L_CF); this.op(0xAD); this.op(0x7C); }
-      this.teeL(L_T64);
-      this.op(0xA7); this.setL(L_T2); // i32.wrap_i64
-      // CF = (t64 >> 32) != 0
-      this.getL(L_T64); this.i64c(32); this.op(0x88); this.op(0xA7); this.setL(L_CF);
-      // OF = ((~(a ^ b) & (a ^ r)) >>> 31)
-      this.getL(L_T0); this.getL(L_T1); this.op(0x73); this.i32c(-1); this.op(0x73);
-      this.getL(L_T0); this.getL(L_T2); this.op(0x73);
-      this.op(0x71); this.i32c(31); this.op(0x76); this.setL(L_OF);
-      this.emitSetZSP32(L_T2);
+      if ((live & F_CF) === 0) {
+        // Fast pure 32-bit path (zero i64 widening!)
+        this.getL(L_T0); this.getL(L_T1); this.op(0x6A);
+        if (aluOp === 2) { this.getL(L_CF); this.op(0x6A); }
+        this.setL(L_T2);
+      } else {
+        this.getL(L_T0); this.op(0xAD);
+        this.getL(L_T1); this.op(0xAD);
+        this.op(0x7C);
+        if (aluOp === 2) { this.getL(L_CF); this.op(0xAD); this.op(0x7C); }
+        this.teeL(L_T64);
+        this.op(0xA7); this.setL(L_T2);
+        this.getL(L_T64); this.i64c(32); this.op(0x88); this.op(0xA7); this.setL(L_CF);
+      }
+      if (live & F_OF) {
+        this.getL(L_T0); this.getL(L_T1); this.op(0x73); this.i32c(-1); this.op(0x73);
+        this.getL(L_T0); this.getL(L_T2); this.op(0x73);
+        this.op(0x71); this.i32c(31); this.op(0x76); this.setL(L_OF);
+      }
+      if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP32(L_T2, live);
     } else if (aluOp === 5 || aluOp === 7 || aluOp === 3) {
-      // SUB / CMP / SBB
-      this.getL(L_T0); this.op(0xAD);
-      this.getL(L_T1); this.op(0xAD);
-      this.op(0x7D); // i64.sub
-      if (aluOp === 3) { this.getL(L_CF); this.op(0xAD); this.op(0x7D); }
-      this.teeL(L_T64);
-      this.op(0xA7); this.setL(L_T2);
-      // CF = (t64 >> 32) != 0
-      this.getL(L_T64); this.i64c(32); this.op(0x88); this.op(0xA7); this.i32c(1); this.op(0x71); this.setL(L_CF);
-      // OF = (((a ^ b) & (a ^ r)) >>> 31)
-      this.getL(L_T0); this.getL(L_T1); this.op(0x73);
-      this.getL(L_T0); this.getL(L_T2); this.op(0x73);
-      this.op(0x71); this.i32c(31); this.op(0x76); this.setL(L_OF);
-      this.emitSetZSP32(L_T2);
+      if ((live & F_CF) === 0) {
+        this.getL(L_T0); this.getL(L_T1); this.op(0x6B);
+        if (aluOp === 3) { this.getL(L_CF); this.op(0x6B); }
+        this.setL(L_T2);
+      } else if (aluOp !== 3) {
+        // Fast 32-bit SUB/CMP CF: (a <u b) -> single i32.lt_u (0x49)! Zero i64 widening!
+        this.getL(L_T0); this.getL(L_T1); this.op(0x6B); this.setL(L_T2);
+        this.getL(L_T0); this.getL(L_T1); this.op(0x49); this.setL(L_CF);
+      } else {
+        this.getL(L_T0); this.op(0xAD);
+        this.getL(L_T1); this.op(0xAD);
+        this.op(0x7D);
+        this.getL(L_CF); this.op(0xAD); this.op(0x7D);
+        this.teeL(L_T64);
+        this.op(0xA7); this.setL(L_T2);
+        this.getL(L_T64); this.i64c(32); this.op(0x88); this.op(0xA7); this.i32c(1); this.op(0x71); this.setL(L_CF);
+      }
+      if (live & F_OF) {
+        this.getL(L_T0); this.getL(L_T1); this.op(0x73);
+        this.getL(L_T0); this.getL(L_T2); this.op(0x73);
+        this.op(0x71); this.i32c(31); this.op(0x76); this.setL(L_OF);
+      }
+      if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP32(L_T2, live);
     } else {
-      // 1=OR, 4=AND, 6=XOR
       this.getL(L_T0); this.getL(L_T1);
       this.op(aluOp === 1 ? 0x72 : aluOp === 4 ? 0x71 : 0x73);
       this.setL(L_T2);
-      this.i32c(0); this.setL(L_CF);
-      this.i32c(0); this.setL(L_OF);
-      this.emitSetZSP32(L_T2);
+      if (live & F_CF) { this.i32c(0); this.setL(L_CF); }
+      if (live & F_OF) { this.i32c(0); this.setL(L_OF); }
+      if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP32(L_T2, live);
+    }
+  }
+
+  // Emit 16-bit ALU op; inputs in L_T0 (& 0xFFFF) and L_T1 (& 0xFFFF); output in L_T2 (& 0xFFFF).
+  emitAlu16(aluOp, live = F_ALL) {
+    if (aluOp === 0 || aluOp === 2) {
+      this.getL(L_T0); this.getL(L_T1); this.op(0x6A);
+      if (aluOp === 2) { this.getL(L_CF); this.op(0x6A); }
+      this.teeL(L_T3);
+      this.i32c(0xFFFF); this.op(0x71); this.setL(L_T2);
+      if (live & F_CF) { this.getL(L_T3); this.i32c(16); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF); }
+      if (live & F_OF) {
+        this.getL(L_T0); this.getL(L_T1); this.op(0x73); this.i32c(-1); this.op(0x73);
+        this.getL(L_T0); this.getL(L_T2); this.op(0x73);
+        this.op(0x71); this.i32c(15); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_OF);
+      }
+      if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP16(L_T2, live);
+    } else if (aluOp === 5 || aluOp === 7 || aluOp === 3) {
+      this.getL(L_T0); this.getL(L_T1); this.op(0x6B);
+      if (aluOp === 3) { this.getL(L_CF); this.op(0x6B); }
+      this.teeL(L_T3);
+      this.i32c(0xFFFF); this.op(0x71); this.setL(L_T2);
+      if (live & F_CF) { this.getL(L_T3); this.i32c(16); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF); }
+      if (live & F_OF) {
+        this.getL(L_T0); this.getL(L_T1); this.op(0x73);
+        this.getL(L_T0); this.getL(L_T2); this.op(0x73);
+        this.op(0x71); this.i32c(15); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_OF);
+      }
+      if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP16(L_T2, live);
+    } else {
+      this.getL(L_T0); this.getL(L_T1);
+      this.op(aluOp === 1 ? 0x72 : aluOp === 4 ? 0x71 : 0x73);
+      this.i32c(0xFFFF); this.op(0x71); this.setL(L_T2);
+      if (live & F_CF) { this.i32c(0); this.setL(L_CF); }
+      if (live & F_OF) { this.i32c(0); this.setL(L_OF); }
+      if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP16(L_T2, live);
     }
   }
 
   // Emit 8-bit ALU op; inputs in L_T0 (a & 0xFF) and L_T1 (b & 0xFF); output in L_T2 (& 0xFF).
-  emitAlu8(aluOp) {
+  emitAlu8(aluOp, live = F_ALL) {
     if (aluOp === 0 || aluOp === 2) {
       this.getL(L_T0); this.getL(L_T1); this.op(0x6A);
       if (aluOp === 2) { this.getL(L_CF); this.op(0x6A); }
       this.teeL(L_T3);
       this.i32c(0xFF); this.op(0x71); this.setL(L_T2);
-      this.getL(L_T3); this.i32c(8); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF);
-      this.getL(L_T0); this.getL(L_T1); this.op(0x73); this.i32c(-1); this.op(0x73);
-      this.getL(L_T0); this.getL(L_T2); this.op(0x73);
-      this.op(0x71); this.i32c(7); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_OF);
-      this.emitSetZSP8(L_T2);
+      if (live & F_CF) { this.getL(L_T3); this.i32c(8); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF); }
+      if (live & F_OF) {
+        this.getL(L_T0); this.getL(L_T1); this.op(0x73); this.i32c(-1); this.op(0x73);
+        this.getL(L_T0); this.getL(L_T2); this.op(0x73);
+        this.op(0x71); this.i32c(7); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_OF);
+      }
+      if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP8(L_T2, live);
     } else if (aluOp === 5 || aluOp === 7 || aluOp === 3) {
       this.getL(L_T0); this.getL(L_T1); this.op(0x6B);
       if (aluOp === 3) { this.getL(L_CF); this.op(0x6B); }
       this.teeL(L_T3);
       this.i32c(0xFF); this.op(0x71); this.setL(L_T2);
-      this.getL(L_T3); this.i32c(8); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF);
-      this.getL(L_T0); this.getL(L_T1); this.op(0x73);
-      this.getL(L_T0); this.getL(L_T2); this.op(0x73);
-      this.op(0x71); this.i32c(7); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_OF);
-      this.emitSetZSP8(L_T2);
+      if (live & F_CF) { this.getL(L_T3); this.i32c(8); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF); }
+      if (live & F_OF) {
+        this.getL(L_T0); this.getL(L_T1); this.op(0x73);
+        this.getL(L_T0); this.getL(L_T2); this.op(0x73);
+        this.op(0x71); this.i32c(7); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_OF);
+      }
+      if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP8(L_T2, live);
     } else {
       this.getL(L_T0); this.getL(L_T1);
       this.op(aluOp === 1 ? 0x72 : aluOp === 4 ? 0x71 : 0x73);
       this.i32c(0xFF); this.op(0x71); this.setL(L_T2);
-      this.i32c(0); this.setL(L_CF);
-      this.i32c(0); this.setL(L_OF);
-      this.emitSetZSP8(L_T2);
+      if (live & F_CF) { this.i32c(0); this.setL(L_CF); }
+      if (live & F_OF) { this.i32c(0); this.setL(L_OF); }
+      if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP8(L_T2, live);
     }
   }
 
@@ -943,9 +1223,34 @@ class WasmFuncEmitter {
     this.getL(L_C); this.getL(L_T0); this.store32(OFF_FPU_SW);
   }
 
+  // Round ST(0) according to fpu_cw RC bits (10..11) and convert to i32 in dstLoc
+  emitFpuRoundToI32(dstLoc) {
+    this.emitFpuGet(0); this.setL(L_F0);
+    this.getL(L_C); this.load32(OFF_FPU_CW); this.i32c(10); this.op(0x76); this.i32c(3); this.op(0x71);
+    this.teeL(L_T1);
+    this.op(0x45); // rc == 0 (nearest even, 99% common case)
+    this.ifOp();
+      this.getL(L_F0); this.op(0x9E); this.setL(L_F0); // f64.nearest
+    this.elseOp();
+      this.getL(L_T1); this.i32c(3); this.op(0x46); // rc == 3 (trunc)
+      this.ifOp();
+        this.getL(L_F0); this.op(0x9D); this.setL(L_F0); // f64.trunc
+      this.elseOp();
+        this.getL(L_T1); this.i32c(1); this.op(0x46); // rc == 1 (floor)
+        this.ifOp();
+          this.getL(L_F0); this.op(0x9C); this.setL(L_F0); // f64.floor
+        this.elseOp();
+          this.getL(L_F0); this.op(0x9B); this.setL(L_F0); // f64.ceil
+        this.end();
+      this.end();
+    this.end();
+    this.getL(L_F0); this.op(0xFC); this.b.uleb(2); // i32.trunc_sat_f64_s
+    this.setL(dstLoc);
+  }
+
   // Fallback for one single instruction: sync out, set eip, call step_one, verify stop/eip, sync in
   emitStepOneFallback(insn) {
-    this.emitSyncOut();
+    this.emitSyncOut(this.cfg.writtenFlags);
     this.getL(L_C); this.i32c(insn.pc); this.store32(OFF_EIP);
     this.getL(L_C); this.call(FN_STEP_ONE);
     // If stop_reason != 0 or eip != nextPc, exit JIT cleanly!
@@ -955,7 +1260,7 @@ class WasmFuncEmitter {
     this.ifOp();
       this.br(this.depthToExit + 1);
     this.end();
-    this.emitSyncIn();
+    this.emitSyncIn(insn.liveAfter !== undefined ? insn.liveAfter : F_ALL);
   }
 
   // Try to emit x87 FPU instruction; returns true if lifted natively
@@ -993,6 +1298,14 @@ class WasmFuncEmitter {
           if (m.reg === 3) this.emitFpuPop();
           return true;
         }
+        if (m.reg === 5) { // FLDCW m16
+          this.getL(L_C); this.emitAddr(m); this.load16u(0); this.store32(OFF_FPU_CW);
+          return true;
+        }
+        if (m.reg === 7) { // FNSTCW m16
+          this.emitAddr(m); this.getL(L_C); this.load32(OFF_FPU_CW); this.store16(0);
+          return true;
+        }
       }
       if (op === 0xDD) {
         if (m.reg === 0) { // FLD m64
@@ -1009,9 +1322,21 @@ class WasmFuncEmitter {
         this.emitAddr(m); this.load32(0); this.op(0xB7); this.setL(L_F0); // f64.convert_i32_s
         this.emitFpuPushF0(); return true;
       }
+      if (op === 0xDB && (m.reg === 2 || m.reg === 3)) { // FIST / FISTP m32
+        this.emitFpuRoundToI32(L_T0);
+        this.emitAddr(m); this.getL(L_T0); this.store32(0);
+        if (m.reg === 3) this.emitFpuPop();
+        return true;
+      }
       if (op === 0xDF && m.reg === 0) { // FILD m16
         this.emitAddr(m); this.load16s(0); this.op(0xB7); this.setL(L_F0);
         this.emitFpuPushF0(); return true;
+      }
+      if (op === 0xDF && (m.reg === 2 || m.reg === 3)) { // FIST / FISTP m16
+        this.emitFpuRoundToI32(L_T0);
+        this.emitAddr(m); this.getL(L_T0); this.store16(0);
+        if (m.reg === 3) this.emitFpuPop();
+        return true;
       }
       if (op === 0xDF && m.reg === 5) { // FILD m64
         this.emitAddr(m); this.load64(0); this.op(0xB9); this.setL(L_F0); // f64.convert_i64_s
@@ -1333,7 +1658,7 @@ class WasmFuncEmitter {
         this.emitAddInsnCount(blockInsns);
         this.getL(L_C); this.load64(OFF_INSN_COUNT);
         this.getL(L_STOP);
-        this.op(0x58); // i64.ge_u
+        this.op(0x5A); // i64.ge_u
         this.ifOp();
           this.emitSyncOut();
           this.getL(L_C); this.i32c(targetPc); this.store32(OFF_EIP);
@@ -1344,57 +1669,157 @@ class WasmFuncEmitter {
       this.br(this.depthToDispatch);
     } else {
       this.emitAddInsnCount(blockInsns);
+      const hleId = this._lookupHle(targetPc);
+      if (hleId !== undefined) {
+        this.emitSyncOut(this.cfg.writtenFlags);
+        this.getL(L_C); this.i32c(targetPc + 3); this.store32(OFF_EIP);
+        this.getL(L_C); this.i32c(hleId); this.call(FN_EXEC_HLE);
+        this.br(this.depthToExit);
+        return;
+      }
+      const batchIdx = this.batchMap ? this.batchMap.get(targetPc) : undefined;
+      const slot = batchIdx === undefined && this.compiled ? this.compiled.get(targetPc) : undefined;
+      if (batchIdx !== undefined || slot !== undefined) {
+        this.emitSyncOut(this.cfg.writtenFlags);
+        this.getL(L_DEPTH); this.i32c(256); this.op(0x48); // i32.lt_s
+        this.ifOp();
+          this.getL(L_C); this.getL(L_STOP); this.getL(L_DEPTH); this.i32c(1); this.op(0x6A);
+          if (batchIdx !== undefined) this.call(3 + batchIdx);
+          else { this.i32c(slot); this.callIndirect(3, 0); }
+        this.elseOp();
+          this.getL(L_C); this.i32c(targetPc); this.store32(OFF_EIP);
+        this.end();
+        this.br(this.depthToExit);
+        return;
+      }
       this.emitExitWithEip(targetPc);
     }
   }
 
   emitInsn(insn, blockInsns) {
     const m = insn.modrm;
+    const seg = insn.seg;
+    const live = insn.liveAfter !== undefined ? insn.liveAfter : F_ALL;
     switch (insn.kind) {
       case 'nop':
         return;
 
       case 'hle':
         this.emitAddInsnCount(blockInsns);
-        this.emitSyncOut();
+        this.emitSyncOut(this.cfg.writtenFlags);
         this.getL(L_C); this.i32c(insn.nextPc); this.store32(OFF_EIP);
         this.getL(L_C); this.i32c(insn.imm); this.call(FN_EXEC_HLE);
         this.br(this.depthToExit);
         return;
 
+      case 'flag_op':
+        if (insn.op === 0xF8) { this.i32c(0); this.setL(L_CF); }
+        else if (insn.op === 0xF9) { this.i32c(1); this.setL(L_CF); }
+        else if (insn.op === 0xFC) { // CLD
+          this.getL(L_C); this.getL(L_C); this.load32(OFF_EFLAGS); this.i32c(~0x400); this.op(0x71); this.store32(OFF_EFLAGS);
+        } else if (insn.op === 0xFD) { // STD
+          this.getL(L_C); this.getL(L_C); this.load32(OFF_EFLAGS); this.i32c(0x400); this.op(0x72); this.store32(OFF_EFLAGS);
+        }
+        return;
+
+      case 'rep_str': {
+        // REP MOVSB (A4), MOVSD (A5), STOSB (AA), STOSD (AB)
+        // Fast path when DF == 0 using WASM bulk-memory (memory.copy / memory.fill)!
+        this.getL(L_EAX + 1); // ECX
+        this.ifOp();
+          this.getL(L_C); this.load32(OFF_EFLAGS); this.i32c(0x400); this.op(0x71);
+          this.ifOp();
+            // Rare DF == 1: fallback cleanly to interpreter
+            this.depthToExit += 2;
+            this.emitStepOneFallback(insn);
+            this.depthToExit -= 2;
+          this.elseOp();
+            if (insn.op === 0xA4 || insn.op === 0xA5) {
+              this.getL(L_EAX + 1);
+              if (insn.op === 0xA5) { this.i32c(2); this.op(0x74); }
+              this.setL(L_T0);
+              this.getL(L_EAX + 7); // dst = EDI
+              this.getL(L_EAX + 6); // src = ESI
+              this.getL(L_T0);      // len
+              this.op(0xFC); this.b.uleb(10); this.b.u8(0); this.b.u8(0); // memory.copy
+              this.getL(L_EAX + 6); this.getL(L_T0); this.op(0x6A); this.setL(L_EAX + 6);
+              this.getL(L_EAX + 7); this.getL(L_T0); this.op(0x6A); this.setL(L_EAX + 7);
+              this.i32c(0); this.setL(L_EAX + 1);
+            } else if (insn.op === 0xAA) {
+              this.getL(L_EAX + 7);
+              this.getL(L_EAX);
+              this.getL(L_EAX + 1);
+              this.op(0xFC); this.b.uleb(11); this.b.u8(0); // memory.fill
+              this.getL(L_EAX + 7); this.getL(L_EAX + 1); this.op(0x6A); this.setL(L_EAX + 7);
+              this.i32c(0); this.setL(L_EAX + 1);
+            } else {
+              this.getL(L_EAX); this.op(0x45); // i32.eqz
+              this.ifOp();
+                this.getL(L_EAX + 1); this.i32c(2); this.op(0x74); this.setL(L_T0);
+                this.getL(L_EAX + 7); this.i32c(0); this.getL(L_T0);
+                this.op(0xFC); this.b.uleb(11); this.b.u8(0); // memory.fill
+                this.getL(L_EAX + 7); this.getL(L_T0); this.op(0x6A); this.setL(L_EAX + 7);
+                this.i32c(0); this.setL(L_EAX + 1);
+              this.elseOp();
+                this.loop();
+                  this.getL(L_EAX + 7); this.getL(L_EAX); this.store32(0);
+                  this.getL(L_EAX + 7); this.i32c(4); this.op(0x6A); this.setL(L_EAX + 7);
+                  this.getL(L_EAX + 1); this.i32c(1); this.op(0x6B); this.teeL(L_EAX + 1);
+                  this.brIf(0);
+                this.end();
+              this.end();
+            }
+          this.end();
+        this.end();
+        return;
+      }
+
       case 'mov_rm': {
         const is8 = (insn.op & 1) === 0;
         const dirToReg = (insn.op & 2) !== 0;
         if (is8) {
-          if (dirToReg) { this.emitReadRm8(m); this.emitSetR8(m.reg); }
+          if (dirToReg) { this.emitReadRm8(m, seg); this.emitSetR8(m.reg); }
           else if (m.isReg) { this.emitGetR8(m.reg); this.emitSetR8(m.rm); }
-          else { this.emitAddr(m); this.emitGetR8(m.reg); this.store8(0); }
+          else { this.emitAddr(m, seg); this.emitGetR8(m.reg); this.store8(0); }
+        } else if (insn.op16) {
+          if (dirToReg) { this.emitReadRm16(m, seg); this.emitSetR16(m.reg); }
+          else if (m.isReg) { this.emitGetR16(m.reg); this.emitSetR16(m.rm); }
+          else { this.emitAddr(m, seg); this.emitGetR16(m.reg); this.store16(0); }
         } else {
-          if (dirToReg) { this.emitReadRm32(m); this.setL(L_EAX + m.reg); }
+          if (dirToReg) { this.emitReadRm32(m, seg); this.setL(L_EAX + m.reg); }
           else if (m.isReg) { this.getL(L_EAX + m.reg); this.setL(L_EAX + m.rm); }
-          else { this.emitAddr(m); this.getL(L_EAX + m.reg); this.store32(0); }
+          else { this.emitAddr(m, seg); this.getL(L_EAX + m.reg); this.store32(0); }
         }
         return;
       }
       case 'mov_r8_imm':
         this.i32c(insn.imm); this.emitSetR8(insn.op - 0xB0);
         return;
+      case 'mov_r16_imm':
+        this.i32c(insn.imm); this.emitSetR16(insn.op - 0xB8);
+        return;
       case 'mov_r32_imm':
         this.i32c(insn.imm); this.setL(L_EAX + (insn.op - 0xB8));
         return;
       case 'mov_rm_imm8':
         if (m.isReg) { this.i32c(insn.imm); this.emitSetR8(m.rm); }
-        else { this.emitAddr(m); this.i32c(insn.imm); this.store8(0); }
+        else { this.emitAddr(m, seg); this.i32c(insn.imm); this.store8(0); }
+        return;
+      case 'mov_rm_imm16':
+        if (m.isReg) { this.i32c(insn.imm); this.emitSetR16(m.rm); }
+        else { this.emitAddr(m, seg); this.i32c(insn.imm); this.store16(0); }
         return;
       case 'mov_rm_imm32':
         if (m.isReg) { this.i32c(insn.imm); this.setL(L_EAX + m.rm); }
-        else { this.emitAddr(m); this.i32c(insn.imm); this.store32(0); }
+        else { this.emitAddr(m, seg); this.i32c(insn.imm); this.store32(0); }
         return;
       case 'mov_moffs': {
-        if (insn.op === 0xA0) { this.i32c(insn.imm); this.load8u(0); this.emitSetR8(0); }
-        else if (insn.op === 0xA1) { this.i32c(insn.imm); this.load32(0); this.setL(L_EAX); }
-        else if (insn.op === 0xA2) { this.i32c(insn.imm); this.emitGetR8(0); this.store8(0); }
-        else { this.i32c(insn.imm); this.getL(L_EAX); this.store32(0); }
+        this.i32c(insn.imm);
+        if (seg === 0x64) { this.getL(L_C); this.load32(OFF_FS_BASE); this.op(0x6A); }
+        if (insn.op === 0xA0) { this.load8u(0); this.emitSetR8(0); }
+        else if (insn.op === 0xA1) { this.load32(0); this.setL(L_EAX); }
+        else if (insn.op === 0xA2) { this.emitGetR8(0); this.store8(0); }
+        else { this.getL(L_EAX); this.store32(0); }
         return;
       }
       case 'lea':
@@ -1423,6 +1848,52 @@ class WasmFuncEmitter {
         this.getL(L_EAX); this.setL(L_T0);
         this.getL(L_EAX + r); this.setL(L_EAX);
         this.getL(L_T0); this.setL(L_EAX + r);
+        return;
+      }
+      case 'xchg_rm': {
+        if (m.isReg) {
+          this.getL(L_EAX + m.reg); this.setL(L_T0);
+          this.getL(L_EAX + m.rm); this.setL(L_EAX + m.reg);
+          this.getL(L_T0); this.setL(L_EAX + m.rm);
+        } else {
+          this.emitAddr(m); this.teeL(L_T3); this.load32(0); this.setL(L_T0);
+          this.getL(L_T3); this.getL(L_EAX + m.reg); this.store32(0);
+          this.getL(L_T0); this.setL(L_EAX + m.reg);
+        }
+        return;
+      }
+      case 'bitscan': {
+        this.emitReadRm32(m); this.teeL(L_T0);
+        this.op(0x45); // i32.eqz
+        this.ifOp();
+          if (live & F_ZF) { this.i32c(1); this.setL(L_ZF); }
+        this.elseOp();
+          if (live & F_ZF) { this.i32c(0); this.setL(L_ZF); }
+          if (insn.op2 === 0xBC) {
+            this.getL(L_T0); this.op(0x68); this.setL(L_EAX + m.reg); // i32.ctz
+          } else {
+            this.i32c(31); this.getL(L_T0); this.op(0x67); this.op(0x6B); this.setL(L_EAX + m.reg); // 31 - clz
+          }
+        this.end();
+        return;
+      }
+      case 'bt_rm':
+      case 'bt_imm': {
+        if (insn.kind === 'bt_imm') {
+          const bit = insn.imm & 31;
+          this.emitReadRm32(m);
+          if (bit > 0) { this.i32c(bit); this.op(0x76); }
+          this.i32c(1); this.op(0x71); this.setL(L_CF);
+        } else if (m.isReg) {
+          this.getL(L_EAX + m.rm); this.getL(L_EAX + m.reg); this.op(0x76);
+          this.i32c(1); this.op(0x71); this.setL(L_CF);
+        } else {
+          this.emitAddr(m);
+          this.getL(L_EAX + m.reg); this.i32c(5); this.op(0x75); this.i32c(2); this.op(0x74);
+          this.op(0x6A); this.load32(0);
+          this.getL(L_EAX + m.reg); this.op(0x76);
+          this.i32c(1); this.op(0x71); this.setL(L_CF);
+        }
         return;
       }
       case 'bswap': {
@@ -1458,7 +1929,7 @@ class WasmFuncEmitter {
         this.emitPush32FromStack();
         return;
       case 'push_rm':
-        this.emitReadRm32(m); this.setL(L_T0);
+        this.emitReadRm32(m, seg); this.setL(L_T0);
         this.emitPush32FromStack();
         return;
       case 'pop_r':
@@ -1467,7 +1938,7 @@ class WasmFuncEmitter {
       case 'pop_rm':
         this.emitPop32To(L_T0);
         if (m.isReg) { this.getL(L_T0); this.setL(L_EAX + m.rm); }
-        else { this.emitAddr(m); this.getL(L_T0); this.store32(0); }
+        else { this.emitAddr(m, seg); this.getL(L_T0); this.store32(0); }
         return;
       case 'leave':
         this.getL(L_EAX + 5); this.setL(L_EAX + 4); // esp = ebp
@@ -1477,25 +1948,14 @@ class WasmFuncEmitter {
       case 'incdec_r': {
         const r = insn.op & 7;
         const isDec = insn.op >= 0x48;
+        if ((live & (F_PF | F_ZF | F_SF | F_OF)) === 0) {
+          this.getL(L_EAX + r); this.i32c(1); this.op(isDec ? 0x6B : 0x6A); this.setL(L_EAX + r);
+          return;
+        }
         this.getL(L_EAX + r); this.setL(L_T0);
         this.i32c(1); this.setL(L_T1);
-        this.getL(L_CF); this.setL(L_T3); // preserve CF!
-        this.emitAlu32(isDec ? 5 : 0);
-        this.getL(L_T3); this.setL(L_CF);
+        this.emitAlu32(isDec ? 5 : 0, live & ~F_CF);
         this.getL(L_T2); this.setL(L_EAX + r);
-        return;
-      }
-      case 'incdec_rm': {
-        const isDec = m.reg === 1;
-        if (!m.isReg) { this.emitAddr(m); this.teeL(L_T3); this.load32(0); this.setL(L_T0); }
-        else { this.getL(L_EAX + m.rm); this.setL(L_T0); }
-        this.i32c(1); this.setL(L_T1);
-        // Save CF in L_T64 (since L_T3 holds address!)
-        this.getL(L_CF); this.op(0xAD); this.setL(L_T64);
-        this.emitAlu32(isDec ? 5 : 0);
-        // Restore CF from... wait emitAlu32 overwrites L_T64! Save CF before and restore cleanly:
-        // Wait: instead of using L_T3 for addr AND L_T64 for CF, recompute or save CF in L_T0!
-        // Let's do it cleanly below (we'll fix this right here without overwriting!):
         return;
       }
 
@@ -1507,33 +1967,54 @@ class WasmFuncEmitter {
         if (is8) {
           if (dirToReg) {
             this.emitGetR8(m.reg); this.setL(L_T0);
-            this.emitReadRm8(m); this.setL(L_T1);
-            this.emitAlu8(aluOp);
+            this.emitReadRm8(m, seg); this.setL(L_T1);
+            this.emitAlu8(aluOp, live);
             if (aluOp !== 7) { this.getL(L_T2); this.emitSetR8(m.reg); }
           } else {
             let addrSaved = false;
-            if (!m.isReg) { this.emitAddr(m); this.teeL(L_T3); this.load8u(0); this.setL(L_T0); addrSaved = true; }
+            if (!m.isReg) { this.emitAddr(m, seg); this.teeL(L_T3); this.load8u(0); this.setL(L_T0); addrSaved = true; }
             else { this.emitGetR8(m.rm); this.setL(L_T0); }
             this.emitGetR8(m.reg); this.setL(L_T1);
-            // Save addr in L_T64 before emitAlu8 (emitAlu8 uses L_T3, NOT L_T64!)
             if (addrSaved) { this.getL(L_T3); this.op(0xAD); this.setL(L_T64); }
-            this.emitAlu8(aluOp);
+            this.emitAlu8(aluOp, live);
             if (aluOp !== 7) {
               if (m.isReg) { this.getL(L_T2); this.emitSetR8(m.rm); }
               else { this.getL(L_T64); this.op(0xA7); this.getL(L_T2); this.store8(0); }
             }
           }
+        } else if (insn.op16) {
+          if (dirToReg) {
+            this.emitGetR16(m.reg); this.setL(L_T0);
+            this.emitReadRm16(m, seg); this.setL(L_T1);
+            this.emitAlu16(aluOp, live);
+            if (aluOp !== 7) { this.getL(L_T2); this.emitSetR16(m.reg); }
+          } else {
+            let addrSaved = false;
+            if (!m.isReg) { this.emitAddr(m, seg); this.teeL(L_T3); this.load16u(0); this.setL(L_T0); addrSaved = true; }
+            else { this.emitGetR16(m.rm); this.setL(L_T0); }
+            this.emitGetR16(m.reg); this.setL(L_T1);
+            if (addrSaved) { this.getL(L_T3); this.op(0xAD); this.setL(L_T64); }
+            this.emitAlu16(aluOp, live);
+            if (aluOp !== 7) {
+              if (m.isReg) { this.getL(L_T2); this.emitSetR16(m.rm); }
+              else { this.getL(L_T64); this.op(0xA7); this.getL(L_T2); this.store16(0); }
+            }
+          }
         } else {
+          if (aluOp === 6 && m.isReg && m.reg === m.rm && live === 0) {
+            this.i32c(0); this.setL(L_EAX + m.reg);
+            return;
+          }
           if (dirToReg) {
             this.getL(L_EAX + m.reg); this.setL(L_T0);
-            this.emitReadRm32(m); this.setL(L_T1);
-            this.emitAlu32(aluOp);
+            this.emitReadRm32(m, seg); this.setL(L_T1);
+            this.emitAlu32(aluOp, live);
             if (aluOp !== 7) { this.getL(L_T2); this.setL(L_EAX + m.reg); }
           } else {
-            if (!m.isReg) { this.emitAddr(m); this.teeL(L_T3); this.load32(0); this.setL(L_T0); }
+            if (!m.isReg) { this.emitAddr(m, seg); this.teeL(L_T3); this.load32(0); this.setL(L_T0); }
             else { this.getL(L_EAX + m.rm); this.setL(L_T0); }
             this.getL(L_EAX + m.reg); this.setL(L_T1);
-            this.emitAlu32(aluOp); // emitAlu32 does NOT touch L_T3!
+            this.emitAlu32(aluOp, live);
             if (aluOp !== 7) {
               if (m.isReg) { this.getL(L_T2); this.setL(L_EAX + m.rm); }
               else { this.getL(L_T3); this.getL(L_T2); this.store32(0); }
@@ -1547,36 +2028,56 @@ class WasmFuncEmitter {
         const aluOp = (insn.op >> 3) & 7;
         this.emitGetR8(0); this.setL(L_T0);
         this.i32c(insn.imm); this.setL(L_T1);
-        this.emitAlu8(aluOp);
+        this.emitAlu8(aluOp, live);
         if (aluOp !== 7) { this.getL(L_T2); this.emitSetR8(0); }
+        return;
+      }
+      case 'alu_imm_acc16': {
+        const aluOp = (insn.op >> 3) & 7;
+        this.emitGetR16(0); this.setL(L_T0);
+        this.i32c(insn.imm); this.setL(L_T1);
+        this.emitAlu16(aluOp, live);
+        if (aluOp !== 7) { this.getL(L_T2); this.emitSetR16(0); }
         return;
       }
       case 'alu_imm_acc32': {
         const aluOp = (insn.op >> 3) & 7;
         this.getL(L_EAX); this.setL(L_T0);
         this.i32c(insn.imm); this.setL(L_T1);
-        this.emitAlu32(aluOp);
+        this.emitAlu32(aluOp, live);
         if (aluOp !== 7) { this.getL(L_T2); this.setL(L_EAX); }
         return;
       }
       case 'alu_rm_imm8': {
         const aluOp = m.reg;
-        if (!m.isReg) { this.emitAddr(m); this.teeL(L_T3); this.load8u(0); this.setL(L_T0); this.getL(L_T3); this.op(0xAD); this.setL(L_T64); }
+        if (!m.isReg) { this.emitAddr(m, seg); this.teeL(L_T3); this.load8u(0); this.setL(L_T0); this.getL(L_T3); this.op(0xAD); this.setL(L_T64); }
         else { this.emitGetR8(m.rm); this.setL(L_T0); }
         this.i32c(insn.imm); this.setL(L_T1);
-        this.emitAlu8(aluOp);
+        this.emitAlu8(aluOp, live);
         if (aluOp !== 7) {
           if (m.isReg) { this.getL(L_T2); this.emitSetR8(m.rm); }
           else { this.getL(L_T64); this.op(0xA7); this.getL(L_T2); this.store8(0); }
         }
         return;
       }
+      case 'alu_rm_imm16': {
+        const aluOp = m.reg;
+        if (!m.isReg) { this.emitAddr(m, seg); this.teeL(L_T3); this.load16u(0); this.setL(L_T0); this.getL(L_T3); this.op(0xAD); this.setL(L_T64); }
+        else { this.emitGetR16(m.rm); this.setL(L_T0); }
+        this.i32c(insn.imm); this.setL(L_T1);
+        this.emitAlu16(aluOp, live);
+        if (aluOp !== 7) {
+          if (m.isReg) { this.getL(L_T2); this.emitSetR16(m.rm); }
+          else { this.getL(L_T64); this.op(0xA7); this.getL(L_T2); this.store16(0); }
+        }
+        return;
+      }
       case 'alu_rm_imm32': {
         const aluOp = m.reg;
-        if (!m.isReg) { this.emitAddr(m); this.teeL(L_T3); this.load32(0); this.setL(L_T0); }
+        if (!m.isReg) { this.emitAddr(m, seg); this.teeL(L_T3); this.load32(0); this.setL(L_T0); }
         else { this.getL(L_EAX + m.rm); this.setL(L_T0); }
         this.i32c(insn.imm); this.setL(L_T1);
-        this.emitAlu32(aluOp);
+        this.emitAlu32(aluOp, live);
         if (aluOp !== 7) {
           if (m.isReg) { this.getL(L_T2); this.setL(L_EAX + m.rm); }
           else { this.getL(L_T3); this.getL(L_T2); this.store32(0); }
@@ -1586,38 +2087,61 @@ class WasmFuncEmitter {
 
       case 'test_rm':
         if (insn.op === 0x84) {
-          this.emitReadRm8(m); this.setL(L_T0);
+          this.emitReadRm8(m, seg); this.setL(L_T0);
           this.emitGetR8(m.reg); this.setL(L_T1);
-          this.emitAlu8(4);
+          this.emitAlu8(4, live);
+        } else if (insn.op16) {
+          this.emitReadRm16(m, seg); this.setL(L_T0);
+          this.emitGetR16(m.reg); this.setL(L_T1);
+          this.emitAlu16(4, live);
         } else {
-          this.emitReadRm32(m); this.setL(L_T0);
+          this.emitReadRm32(m, seg); this.setL(L_T0);
           this.getL(L_EAX + m.reg); this.setL(L_T1);
-          this.emitAlu32(4);
+          this.emitAlu32(4, live);
         }
         return;
       case 'test_acc8':
         this.emitGetR8(0); this.setL(L_T0);
         this.i32c(insn.imm); this.setL(L_T1);
-        this.emitAlu8(4);
+        this.emitAlu8(4, live);
+        return;
+      case 'test_acc16':
+        this.emitGetR16(0); this.setL(L_T0);
+        this.i32c(insn.imm); this.setL(L_T1);
+        this.emitAlu16(4, live);
         return;
       case 'test_acc32':
         this.getL(L_EAX); this.setL(L_T0);
         this.i32c(insn.imm); this.setL(L_T1);
-        this.emitAlu32(4);
+        this.emitAlu32(4, live);
         return;
       case 'test_rm_imm8':
-        this.emitReadRm8(m); this.setL(L_T0);
+        this.emitReadRm8(m, seg); this.setL(L_T0);
         this.i32c(insn.imm); this.setL(L_T1);
-        this.emitAlu8(4);
+        this.emitAlu8(4, live);
+        return;
+      case 'test_rm_imm16':
+        this.emitReadRm16(m, seg); this.setL(L_T0);
+        this.i32c(insn.imm); this.setL(L_T1);
+        this.emitAlu16(4, live);
         return;
       case 'test_rm_imm32':
-        this.emitReadRm32(m); this.setL(L_T0);
+        this.emitReadRm32(m, seg); this.setL(L_T0);
         this.i32c(insn.imm); this.setL(L_T1);
-        this.emitAlu32(4);
+        this.emitAlu32(4, live);
         return;
 
       case 'imul_rm':
       case 'imul_imm': {
+        if ((live & (F_CF | F_OF)) === 0) {
+          if (insn.kind === 'imul_rm') {
+            this.getL(L_EAX + m.reg); this.emitReadRm32(m); this.op(0x6C); // i32.mul
+          } else {
+            this.emitReadRm32(m); this.i32c(insn.imm); this.op(0x6C);
+          }
+          this.setL(L_EAX + m.reg);
+          return;
+        }
         if (insn.kind === 'imul_rm') {
           this.getL(L_EAX + m.reg); this.op(0xAC); // i64.extend_i32_s
           this.emitReadRm32(m); this.op(0xAC);
@@ -1627,7 +2151,6 @@ class WasmFuncEmitter {
         }
         this.op(0x7E); this.teeL(L_T64); // i64.mul
         this.op(0xA7); this.teeL(L_EAX + m.reg);
-        // OF = CF = (i64.extend_i32_s(res) != t64)
         this.op(0xAC); this.getL(L_T64); this.op(0x52); // i64.ne
         this.teeL(L_CF); this.setL(L_OF);
         return;
@@ -1643,7 +2166,7 @@ class WasmFuncEmitter {
           this.i32c(0); this.setL(L_T0);
           if (m.isReg) { this.getL(L_EAX + m.rm); this.setL(L_T1); }
           else { this.emitAddr(m); this.teeL(L_T3); this.load32(0); this.setL(L_T1); }
-          this.emitAlu32(5);
+          this.emitAlu32(5, live);
           if (m.isReg) { this.getL(L_T2); this.setL(L_EAX + m.rm); }
           else { this.getL(L_T3); this.getL(L_T2); this.store32(0); }
           return;
@@ -1654,7 +2177,8 @@ class WasmFuncEmitter {
           this.op(0x7E); this.teeL(L_T64);
           this.op(0xA7); this.setL(L_EAX);
           this.getL(L_T64); this.i64c(32); this.op(0x88); this.op(0xA7); this.teeL(L_EAX + 2);
-          this.i32c(0); this.op(0x47); this.teeL(L_CF); this.setL(L_OF);
+          if (live & (F_CF | F_OF)) { this.i32c(0); this.op(0x47); this.teeL(L_CF); this.setL(L_OF); }
+          else { this.op(0x1A); }
           return;
         }
         if (m.reg === 5) { // IMUL r/m32 -> EDX:EAX
@@ -1663,8 +2187,31 @@ class WasmFuncEmitter {
           this.op(0x7E); this.teeL(L_T64);
           this.op(0xA7); this.setL(L_EAX);
           this.getL(L_T64); this.i64c(32); this.op(0x88); this.op(0xA7); this.setL(L_EAX + 2);
-          this.getL(L_EAX); this.op(0xAC); this.getL(L_T64); this.op(0x52);
-          this.teeL(L_CF); this.setL(L_OF);
+          if (live & (F_CF | F_OF)) {
+            this.getL(L_EAX); this.op(0xAC); this.getL(L_T64); this.op(0x52);
+            this.teeL(L_CF); this.setL(L_OF);
+          }
+          return;
+        }
+        if (m.reg === 6 || m.reg === 7) { // DIV / IDIV r/m32
+          this.emitReadRm32(m); this.teeL(L_T0);
+          this.op(0x45);
+          this.ifOp();
+            this.depthToExit++;
+            this.emitStepOneFallback(insn);
+            this.depthToExit--;
+          this.elseOp();
+            this.getL(L_EAX + 2); this.op(0xAD); this.i64c(32); this.op(0x86);
+            this.getL(L_EAX); this.op(0xAD); this.op(0x84);
+            this.setL(L_T64);
+            if (m.reg === 6) {
+              this.getL(L_T64); this.getL(L_T0); this.op(0xAD); this.op(0x80); this.op(0xA7); this.setL(L_EAX);
+              this.getL(L_T64); this.getL(L_T0); this.op(0xAD); this.op(0x82); this.op(0xA7); this.setL(L_EAX + 2);
+            } else {
+              this.getL(L_T64); this.getL(L_T0); this.op(0xAC); this.op(0x7F); this.op(0xA7); this.setL(L_EAX);
+              this.getL(L_T64); this.getL(L_T0); this.op(0xAC); this.op(0x81); this.op(0xA7); this.setL(L_EAX + 2);
+            }
+          this.end();
           return;
         }
         return;
@@ -1674,7 +2221,6 @@ class WasmFuncEmitter {
       case 'shift_1cl': {
         const is8 = (insn.op & 1) === 0;
         const sop = m.reg; // 4=SHL, 5=SHR, 7=SAR
-        // Put count (masked to 31) in L_T1
         if (insn.kind === 'shift_imm') {
           const cnt = insn.imm & 31;
           if (cnt === 0) return;
@@ -1695,41 +2241,39 @@ class WasmFuncEmitter {
             this.setL(L_T0);
           }
           if (is8) {
-            // Save addr in L_T64
             if (!m.isReg) { this.getL(L_T3); this.op(0xAD); this.setL(L_T64); }
-            if (sop === 4) { // SHL8
+            if (sop === 4) {
               this.getL(L_T0); this.getL(L_T1); this.op(0x74); this.teeL(L_T3);
               this.i32c(0xFF); this.op(0x71); this.setL(L_T2);
-              this.getL(L_T3); this.i32c(8); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF);
-              this.getL(L_T2); this.i32c(7); this.op(0x76); this.getL(L_CF); this.op(0x73); this.i32c(1); this.op(0x71); this.setL(L_OF);
-            } else if (sop === 5) { // SHR8
-              this.getL(L_T0); this.getL(L_T1); this.i32c(1); this.op(0x6B); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF);
+              if (live & (F_CF | F_OF)) { this.getL(L_T3); this.i32c(8); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF); }
+              if (live & F_OF) { this.getL(L_T2); this.i32c(7); this.op(0x76); this.getL(L_CF); this.op(0x73); this.i32c(1); this.op(0x71); this.setL(L_OF); }
+            } else if (sop === 5) {
+              if (live & F_CF) { this.getL(L_T0); this.getL(L_T1); this.i32c(1); this.op(0x6B); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF); }
               this.getL(L_T0); this.getL(L_T1); this.op(0x76); this.i32c(0xFF); this.op(0x71); this.setL(L_T2);
-              this.getL(L_T0); this.i32c(7); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_OF);
-            } else { // SAR8
-              this.getL(L_T0); this.op(0xC0); // sign-extend 8->32
-              this.getL(L_T1); this.i32c(1); this.op(0x6B); this.op(0x75); this.i32c(1); this.op(0x71); this.setL(L_CF);
+              if (live & F_OF) { this.getL(L_T0); this.i32c(7); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_OF); }
+            } else {
+              if (live & F_CF) { this.getL(L_T0); this.op(0xC0); this.getL(L_T1); this.i32c(1); this.op(0x6B); this.op(0x75); this.i32c(1); this.op(0x71); this.setL(L_CF); }
               this.getL(L_T0); this.op(0xC0); this.getL(L_T1); this.op(0x75); this.i32c(0xFF); this.op(0x71); this.setL(L_T2);
-              this.i32c(0); this.setL(L_OF);
+              if (live & F_OF) { this.i32c(0); this.setL(L_OF); }
             }
-            this.emitSetZSP8(L_T2);
+            if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP8(L_T2, live);
             if (m.isReg) { this.getL(L_T2); this.emitSetR8(m.rm); }
             else { this.getL(L_T64); this.op(0xA7); this.getL(L_T2); this.store8(0); }
           } else {
-            if (sop === 4) { // SHL32
-              this.getL(L_T0); this.i32c(32); this.getL(L_T1); this.op(0x6B); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF);
+            if (sop === 4) {
+              if (live & (F_CF | F_OF)) { this.getL(L_T0); this.i32c(32); this.getL(L_T1); this.op(0x6B); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF); }
               this.getL(L_T0); this.getL(L_T1); this.op(0x74); this.setL(L_T2);
-              this.getL(L_T2); this.i32c(31); this.op(0x76); this.getL(L_CF); this.op(0x73); this.setL(L_OF);
-            } else if (sop === 5) { // SHR32
-              this.getL(L_T0); this.getL(L_T1); this.i32c(1); this.op(0x6B); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF);
+              if (live & F_OF) { this.getL(L_T2); this.i32c(31); this.op(0x76); this.getL(L_CF); this.op(0x73); this.setL(L_OF); }
+            } else if (sop === 5) {
+              if (live & F_CF) { this.getL(L_T0); this.getL(L_T1); this.i32c(1); this.op(0x6B); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_CF); }
               this.getL(L_T0); this.getL(L_T1); this.op(0x76); this.setL(L_T2);
-              this.getL(L_T0); this.i32c(31); this.op(0x76); this.setL(L_OF);
-            } else { // SAR32
-              this.getL(L_T0); this.getL(L_T1); this.i32c(1); this.op(0x6B); this.op(0x75); this.i32c(1); this.op(0x71); this.setL(L_CF);
+              if (live & F_OF) { this.getL(L_T0); this.i32c(31); this.op(0x76); this.setL(L_OF); }
+            } else {
+              if (live & F_CF) { this.getL(L_T0); this.getL(L_T1); this.i32c(1); this.op(0x6B); this.op(0x75); this.i32c(1); this.op(0x71); this.setL(L_CF); }
               this.getL(L_T0); this.getL(L_T1); this.op(0x75); this.setL(L_T2);
-              this.i32c(0); this.setL(L_OF);
+              if (live & F_OF) { this.i32c(0); this.setL(L_OF); }
             }
-            this.emitSetZSP32(L_T2);
+            if (live & (F_ZF | F_SF | F_PF)) this.emitSetZSP32(L_T2, live);
             if (m.isReg) { this.getL(L_T2); this.setL(L_EAX + m.rm); }
             else { this.getL(L_T3); this.getL(L_T2); this.store32(0); }
           }
@@ -1768,51 +2312,116 @@ class WasmFuncEmitter {
 
       case 'call_rel':
       case 'call_rm': {
-        // Compute target before pushing return address (in case modrm uses ESP!)
         if (insn.kind === 'call_rm') {
-          this.emitReadRm32(m); this.setL(L_T1);
+          this.emitReadRm32(m, seg); this.setL(L_T1);
         }
-        // Push return address
         this.i32c(insn.nextPc); this.setL(L_T0);
         this.emitPush32FromStack();
 
-        // Check direct HLE shortcut for call_rel!
+        // Check direct leaf inlining, direct HLE shortcut, direct intra-batch call, or direct table slot call!
         if (insn.kind === 'call_rel') {
-          const hleId = this.hleMap ? this.hleMap.get(insn.target) : undefined;
+          const leaf = this.leafCfgs ? this.leafCfgs.get(insn.target) : undefined;
+          if (leaf && leaf.entryLiveFlags === 0 && (live & ~leaf.writtenFlags) === 0) {
+            const bodyInsns = leaf.blocks[0].insns;
+            const lastRet = bodyInsns[bodyInsns.length - 1];
+            for (let li = 0; li < bodyInsns.length - 1; li++) {
+              const lins = bodyInsns[li];
+              if (lins.kind === 'incdec_rm') this.emitIncDecRm(lins);
+              else this.emitInsn(lins, bodyInsns.length);
+            }
+            this.getL(L_EAX + 4); this.i32c(4 + (lastRet.imm || 0)); this.op(0x6A); this.setL(L_EAX + 4);
+            this.emitAddInsnCount(bodyInsns.length);
+            return;
+          }
+
+          const hleId = this._lookupHle(insn.target);
           if (hleId !== undefined) {
-            this.emitSyncOut();
-            this.getL(L_C); this.i32c(insn.target); this.store32(OFF_EIP);
+            this.emitSyncOut(0);
+            this.getL(L_C); this.i32c(insn.target + 3); this.store32(OFF_EIP);
             this.getL(L_C); this.i32c(hleId); this.call(FN_EXEC_HLE);
-            // If HLE returned to nextPc and stop_reason == 0, keep going!
             this.getL(L_C); this.load32(OFF_STOP_REASON);
             this.getL(L_C); this.load32(OFF_EIP); this.i32c(insn.nextPc); this.op(0x47);
             this.op(0x72);
             this.ifOp();
-              this.br(this.depthToExit + 1);
+              this.getL(L_C); this.load32(OFF_STOP_REASON); this.op(0x45);
+              this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x54); // i64.lt_u
+              this.op(0x71);
+              this.ifOp();
+                this.getL(L_C); this.getL(L_C); this.load32(OFF_EIP);
+                this.i32c(insn.nextPc); this.getL(L_STOP); this.getL(L_DEPTH);
+                this.call(FN_JIT_CALL);
+              this.end();
+              this.getL(L_C); this.load32(OFF_STOP_REASON);
+              this.getL(L_C); this.load32(OFF_EIP); this.i32c(insn.nextPc); this.op(0x47);
+              this.op(0x72);
+              this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x5A); // i64.ge_u
+              this.op(0x72);
+              this.ifOp();
+                this.br(this.depthToExit + 2);
+              this.end();
             this.end();
-            this.emitSyncIn();
+            this.emitSyncIn(live);
+            return;
+          }
+
+          const batchIdx = this.batchMap ? this.batchMap.get(insn.target) : undefined;
+          const slot = batchIdx === undefined && this.compiled ? this.compiled.get(insn.target) : undefined;
+          if (batchIdx !== undefined || slot !== undefined) {
+            this.emitSyncOut(0);
+            this.getL(L_DEPTH); this.i32c(384); this.op(0x48); // i32.lt_s
+            this.ifOp();
+              this.getL(L_C); this.getL(L_STOP); this.getL(L_DEPTH); this.i32c(1); this.op(0x6A);
+              if (batchIdx !== undefined) this.call(3 + batchIdx);
+              else { this.i32c(slot); this.callIndirect(3, 0); }
+            this.elseOp();
+              this.getL(L_C); this.i32c(insn.target); this.i32c(insn.nextPc); this.getL(L_STOP); this.getL(L_DEPTH);
+              this.call(FN_JIT_CALL);
+            this.end();
+            this.getL(L_C); this.load32(OFF_STOP_REASON);
+            this.getL(L_C); this.load32(OFF_EIP); this.i32c(insn.nextPc); this.op(0x47);
+            this.op(0x72);
+            this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x5A); // i64.ge_u
+            this.op(0x72);
+            this.ifOp();
+              this.getL(L_C); this.load32(OFF_STOP_REASON); this.op(0x45);
+              this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x54); // i64.lt_u
+              this.op(0x71);
+              this.ifOp();
+                this.getL(L_C); this.getL(L_C); this.load32(OFF_EIP);
+                this.i32c(insn.nextPc); this.getL(L_STOP); this.getL(L_DEPTH);
+                this.call(FN_JIT_CALL);
+              this.end();
+              this.getL(L_C); this.load32(OFF_STOP_REASON);
+              this.getL(L_C); this.load32(OFF_EIP); this.i32c(insn.nextPc); this.op(0x47);
+              this.op(0x72);
+              this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x5A); // i64.ge_u
+              this.op(0x72);
+              this.ifOp();
+                this.br(this.depthToExit + 2);
+              this.end();
+            this.end();
+            this.emitSyncIn(live);
             return;
           }
         }
 
         // General call via x86_jit_call(c, target, ret_eip, stop_insn, depth)
-        this.emitSyncOut();
+        this.emitSyncOut(0);
         this.getL(L_C);
         if (insn.kind === 'call_rel') this.i32c(insn.target); else this.getL(L_T1);
         this.i32c(insn.nextPc);
         this.getL(L_STOP);
         this.getL(L_DEPTH);
         this.call(FN_JIT_CALL);
-        // Check if callee returned normally to nextPc and didn't stop/exhaust budget
         this.getL(L_C); this.load32(OFF_STOP_REASON);
         this.getL(L_C); this.load32(OFF_EIP); this.i32c(insn.nextPc); this.op(0x47);
         this.op(0x72);
-        this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x58); // ge_u
+        this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x5A); // i64.ge_u
         this.op(0x72);
         this.ifOp();
           this.br(this.depthToExit + 1);
         this.end();
-        this.emitSyncIn();
+        this.emitSyncIn(live);
         return;
       }
 
@@ -1822,7 +2431,7 @@ class WasmFuncEmitter {
           this.getL(L_EAX + 4); this.i32c(insn.imm); this.op(0x6A); this.setL(L_EAX + 4);
         }
         this.emitAddInsnCount(blockInsns);
-        this.emitSyncOut();
+        this.emitSyncOut(this.cfg.writtenFlags);
         this.getL(L_C); this.getL(L_T0); this.store32(OFF_EIP);
         this.br(this.depthToExit);
         return;
@@ -1832,9 +2441,9 @@ class WasmFuncEmitter {
         return;
 
       case 'jmp_rm':
-        this.emitReadRm32(m); this.setL(L_T0);
+        this.emitReadRm32(m, seg); this.setL(L_T0);
         this.emitAddInsnCount(blockInsns);
-        this.emitSyncOut();
+        this.emitSyncOut(this.cfg.writtenFlags);
         this.getL(L_C); this.getL(L_T0); this.store32(OFF_EIP);
         this.br(this.depthToExit);
         return;
@@ -1843,14 +2452,12 @@ class WasmFuncEmitter {
         const cc = (insn.op === 0x0F ? insn.op2 : insn.op) & 15;
         this.emitCond(cc);
         this.ifOp();
-          // Inside `if`, block depth increases by 1!
           this.depthToDispatch++;
           this.depthToExit++;
           this.emitBranchTo(insn.target, insn.pc, blockInsns);
           this.depthToDispatch--;
           this.depthToExit--;
         this.end();
-        // Fallthrough to nextPc
         this.emitBranchTo(insn.nextPc, insn.pc, blockInsns);
         return;
       }
@@ -1862,18 +2469,14 @@ class WasmFuncEmitter {
     }
   }
 
-  // Override incdec_rm properly without clobbering CF/addr
   emitIncDecRm(insn) {
     const m = insn.modrm;
     const isDec = m.reg === 1;
-    // Save old CF in L_S0 (as f32? No, L_T1 isn't used until after; save old CF via stack or recompute!)
-    // Simplest: push old CF onto WASM value stack before emitAlu32!
-    this.getL(L_CF); // <-- stays safely on WASM value stack!
-    if (!m.isReg) { this.emitAddr(m); this.teeL(L_T3); this.load32(0); this.setL(L_T0); }
+    const live = (insn.liveAfter !== undefined ? insn.liveAfter : F_ALL) & ~F_CF;
+    if (!m.isReg) { this.emitAddr(m, insn.seg); this.teeL(L_T3); this.load32(0); this.setL(L_T0); }
     else { this.getL(L_EAX + m.rm); this.setL(L_T0); }
     this.i32c(1); this.setL(L_T1);
-    this.emitAlu32(isDec ? 5 : 0);
-    this.setL(L_CF); // <-- pops saved old CF from WASM value stack!
+    this.emitAlu32(isDec ? 5 : 0, live);
     if (m.isReg) { this.getL(L_T2); this.setL(L_EAX + m.rm); }
     else { this.getL(L_T3); this.getL(L_T2); this.store32(0); }
   }
@@ -1900,7 +2503,7 @@ class WasmFuncEmitter {
     this.b.uleb(2);  this.b.u8(W_F64);
     this.b.uleb(2);  this.b.u8(W_F32);
 
-    this.emitSyncIn();
+    this.emitSyncIn(this.cfg.entryLiveFlags);
 
     const N = this.cfg.blocks.length;
     if (N === 1) {
@@ -1955,10 +2558,12 @@ export function buildJitModuleBytes(compiledFuncs) {
   typeSec.bytes([0x60, 1, W_I32, 0]);
   typeSec.bytes([0x60, 3, W_I32, W_I64, W_I32, 0]);
 
-  const impSec = new ByteBuf(128);
-  impSec.uleb(4);
+  const impSec = new ByteBuf(160);
+  impSec.uleb(5);
   // env.memory (min 8192 pages, no max)
   impSec.str('env'); impSec.str('memory'); impSec.u8(0x02); impSec.u8(0x00); impSec.uleb(8192);
+  // env.tbl (funcref table, min 0, no max — x86_core's __indirect_function_table)
+  impSec.str('env'); impSec.str('tbl'); impSec.u8(0x01); impSec.u8(0x70); impSec.u8(0x00); impSec.uleb(0);
   // env.jit_call (type 0)
   impSec.str('env'); impSec.str('jit_call'); impSec.u8(0x00); impSec.uleb(0);
   // env.exec_hle (type 1)
@@ -2007,6 +2612,7 @@ export class DynamicX86Jit {
   constructor(runtime) {
     this.runtime = runtime;
     this.compiled = new Map(); // eip -> slot
+    this.leafCfgs = new Map(); // eip -> pure 1-block leaf CFG eligible for zero-overhead inlining
     this.failed = new Set();
     this.pending = [];
     this.inFlight = false;
@@ -2021,8 +2627,12 @@ export class DynamicX86Jit {
   // Build sorted function boundary table from runtime.symbols (when .map is loaded)
   indexSymbolBoundaries() {
     const syms = this.runtime.symbols;
-    if (!syms || !syms.byAddr || syms.byAddr.size === 0) return;
-    this.funcEndMap = Array.from(syms.byAddr.keys()).sort((a, b) => a - b);
+    if (!syms) return;
+    if (Array.isArray(syms.entries) && syms.entries.length > 0) {
+      this.funcEndMap = syms.entries.map((e) => e.addr);
+    } else if (syms.byAddr && syms.byAddr.size > 0) {
+      this.funcEndMap = Array.from(syms.byAddr.keys()).sort((a, b) => a - b);
+    }
   }
 
   _findMaxEnd(eip) {
@@ -2037,22 +2647,42 @@ export class DynamicX86Jit {
     return lo < arr.length ? arr[lo] : 0;
   }
 
-  // Drain hot EIPs reported by x86_core.wasm and queue them for compilation
-  drainHotQueue(maxBatch = 48) {
+  // Fast-path hot queue drain: compiles synchronously when supported (0ms latency during boot/track loads!),
+  // with automatic async WebAssembly.instantiate fallback if a browser rejects sync compilation.
+  compileHotFast(maxBatch = 96) {
     if (!this.enabled || !this.runtime.wasmCore || !this.runtime.wasmCore.x86_jit_pop_hot) return 0;
     const core = this.runtime.wasmCore;
-    let popped = 0;
-    while (popped < maxBatch) {
+    const eips = [];
+    while (eips.length < maxBatch) {
       const eip = core.x86_jit_pop_hot() >>> 0;
       if (eip === 0) break;
       if (this.compiled.has(eip) || this.failed.has(eip)) continue;
-      this.pending.push(eip);
-      popped++;
+      eips.push(eip);
     }
-    if (this.pending.length > 0 && !this.inFlight) {
-      this._scheduleCompile();
+    if (eips.length === 0) return 0;
+    const batch = this._prepareBatch(eips);
+    if (batch.length === 0) return 0;
+    const t0 = performance.now();
+    const wasmBytes = buildJitModuleBytes(batch);
+    try {
+      const mod = new WebAssembly.Module(wasmBytes);
+      const inst = new WebAssembly.Instance(mod, this._imports());
+      this._installBatch(batch, inst);
+      this.totalCompileMs += performance.now() - t0;
+      return batch.length;
+    } catch {
+      WebAssembly.instantiate(wasmBytes, this._imports()).then(({ instance }) => {
+        this._installBatch(batch, instance);
+        this.totalCompileMs += performance.now() - t0;
+      }).catch((e) => console.warn('[JIT] Async fallback compile failed:', e));
+      return 0;
     }
-    return popped;
+  }
+
+  // Drain hot EIPs reported by x86_core.wasm and queue them for compilation
+  drainHotQueue(maxBatch = 96) {
+    if (!this.enabled || !this.runtime.wasmCore || !this.runtime.wasmCore.x86_jit_pop_hot) return 0;
+    return this.compileHotFast(maxBatch);
   }
 
   // Synchronously compile a batch of EIPs (used in Node tests or startup pre-warming)
@@ -2096,6 +2726,7 @@ export class DynamicX86Jit {
     return {
       env: {
         memory: this.runtime.wasmMemory,
+        tbl: core.__indirect_function_table,
         jit_call: core.x86_jit_call,
         exec_hle: core.x86_exec_hle,
         step_one: core.x86_step_one,
@@ -2107,29 +2738,95 @@ export class DynamicX86Jit {
     const u8 = this.runtime.mem.u8;
     const memLimit = u8.length;
     const core = this.runtime.wasmCore;
-    const batch = [];
-    for (const eip of eips) {
-      if (this.compiled.has(eip) || this.failed.has(eip)) continue;
-      // Skip already-patched HLE stubs (starts with 0F 3F or E9 to thunk)
+    const cfgs = [];
+    const seen = new Set();
+
+    // Pass 1: Discover CFGs for hot EIPs + 1-level callee co-compilation so hot
+    // call trees share ONE WASM module and dispatch via direct WASM `call`!
+    const tryAdd = (eip) => {
+      if (seen.has(eip) || this.compiled.has(eip) || this.failed.has(eip)) return null;
+      seen.add(eip);
+      if (eip < 0x00401000 || eip >= 0x01800000) return null;
       if (u8[eip] === 0x0F && u8[eip + 1] === 0x3F) {
         this.failed.add(eip);
         core.x86_jit_blacklist(eip);
-        continue;
+        return null;
       }
       const maxEnd = this._findMaxEnd(eip);
       const cfg = discoverCFG(u8, eip, memLimit, maxEnd);
       if (!cfg) {
         this.failed.add(eip);
         core.x86_jit_blacklist(eip);
-        continue;
+        return null;
       }
+      cfgs.push(cfg);
+      return cfg;
+    };
+
+    for (const eip of eips) tryAdd(eip);
+
+    const primaryCount = cfgs.length;
+    const MAX_BATCH_FUNCS = 192;
+    for (let i = 0; i < primaryCount && cfgs.length < MAX_BATCH_FUNCS; i++) {
+      for (const b of cfgs[i].blocks) {
+        for (const ins of b.insns) {
+          if (cfgs.length >= MAX_BATCH_FUNCS) break;
+          if (ins.kind === 'call_rel' || (ins.kind === 'jmp_rel' && !cfgs[i].blockIndexByPc.has(ins.target))) {
+            tryAdd(ins.target);
+          }
+        }
+      }
+    }
+
+    if (cfgs.length === 0) return [];
+
+    // Pass 2: Register pure 1-block integer leaf functions for zero-overhead inlining,
+    // then emit all functions in the batch with direct intra-batch call & cross-batch slot maps
+    for (const cfg of cfgs) {
+      if (cfg.blocks.length === 1 && cfg.entryLiveFlags === 0) {
+        const insns = cfg.blocks[0].insns;
+        if (insns.length >= 1 && insns.length <= 20 && insns[insns.length - 1].kind === 'ret') {
+          let pure = true;
+          for (let k = 0; k < insns.length - 1; k++) {
+            const kind = insns[k].kind;
+            if (kind === 'call_rel' || kind === 'call_rm' || kind === 'jmp_rel' || kind === 'jmp_rm' ||
+                kind === 'jcc' || kind === 'hle' || kind === 'fallback' || kind === 'fpu' ||
+                kind === 'sse' || kind === 'rep_str' ||
+                (kind === 'grp3_32' && insns[k].modrm && (insns[k].modrm.reg === 6 || insns[k].modrm.reg === 7))) {
+              pure = false;
+              break;
+            }
+          }
+          if (pure) this.leafCfgs.set(cfg.entryEip, cfg);
+        }
+      }
+    }
+
+    const batchMap = new Map();
+    for (let i = 0; i < cfgs.length; i++) batchMap.set(cfgs[i].entryEip, i);
+
+    const opts = { u8, compiled: this.compiled, batchMap, leafCfgs: this.leafCfgs };
+    const batch = [];
+    for (let i = 0; i < cfgs.length; i++) {
+      const cfg = cfgs[i];
       try {
-        const emitter = new WasmFuncEmitter(cfg, this.hleMap);
+        const emitter = new WasmFuncEmitter(cfg, this.hleMap, opts);
         const body = emitter.buildBodyBytes();
-        batch.push({ eip, body, insns: cfg.totalCount });
+        batch.push({ eip: cfg.entryEip, body, insns: cfg.totalCount });
       } catch (e) {
-        this.failed.add(eip);
-        core.x86_jit_blacklist(eip);
+        this.failed.add(cfg.entryEip);
+        core.x86_jit_blacklist(cfg.entryEip);
+        batchMap.delete(cfg.entryEip);
+      }
+    }
+    if (batch.length !== cfgs.length) {
+      batchMap.clear();
+      const validCfgs = cfgs.filter((c) => !this.failed.has(c.entryEip));
+      validCfgs.forEach((c, idx) => batchMap.set(c.entryEip, idx));
+      batch.length = 0;
+      for (const cfg of validCfgs) {
+        const emitter = new WasmFuncEmitter(cfg, this.hleMap, opts);
+        batch.push({ eip: cfg.entryEip, body: emitter.buildBodyBytes(), insns: cfg.totalCount });
       }
     }
     return batch;

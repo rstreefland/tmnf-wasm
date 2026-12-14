@@ -12,14 +12,22 @@ void x86_set_recomp(int enabled) {
     g_recomp_enabled = enabled ? 1 : 0;
 }
 
-static inline void try_recomp(CpuState *c, uint32_t stop_eip, uint64_t stop_insn, int depth) {
-    if (!g_recomp_enabled || depth >= 32) return;
+static inline void try_recomp_t(CpuState *c, uint32_t stop_eip, uint64_t stop_insn, int depth, uint16_t thresh) {
+    if (!g_recomp_enabled || depth >= 384) return;
     while (c->eip != stop_eip &&
            c->stop_reason == STOP_LIMIT && c->insn_count < stop_insn) {
         uint32_t before = c->eip;
-        if (!jit_try_exec_d(c, stop_insn, depth)) break;
+        if (!jit_try_exec_d(c, stop_insn, depth, thresh)) break;
         if (c->eip == before) break;
     }
+}
+
+static inline void try_recomp(CpuState *c, uint32_t stop_eip, uint64_t stop_insn, int depth) {
+    try_recomp_t(c, stop_eip, stop_insn, depth, HOT_THRESHOLD);
+}
+
+static inline void try_recomp_osr(CpuState *c, uint32_t stop_eip, uint64_t stop_insn, int depth) {
+    try_recomp_t(c, stop_eip, stop_insn, depth, OSR_THRESHOLD);
 }
 
 /* Optional fast-path ALU dispatch for 8/16/32 bit (op 0..7 = ADD,OR,ADC,SBB,AND,SUB,XOR,CMP) */
@@ -533,7 +541,10 @@ static uint32_t x86_interp_loop(CpuState *c, uint32_t stop_eip, uint64_t stop_in
         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
         case 0x78: case 0x79: case 0x7A: case 0x7B: case 0x7C: case 0x7D: case 0x7E: case 0x7F: {
             int8_t rel = fetchs8(c);
-            if (eval_cc(c, op & 0xF)) c->eip += (uint32_t)(int32_t)rel;
+            if (eval_cc(c, op & 0xF)) {
+                c->eip += (uint32_t)(int32_t)rel;
+                if (rel < 0 && c->eip != stop_eip) try_recomp_osr(c, stop_eip, stop_insn, depth);
+            }
             break;
         }
 
@@ -916,7 +927,7 @@ static uint32_t x86_interp_loop(CpuState *c, uint32_t stop_eip, uint64_t stop_in
         case 0xE3: { int8_t rel = fetchs8(c); if (c->gpr[REG_ECX] == 0) c->eip += (uint32_t)(int32_t)rel; break; }
         case 0xE8: { int32_t rel = (int32_t)fetch32(c); push32(c, c->eip); c->eip += (uint32_t)rel; if (c->eip != stop_eip) try_recomp(c, stop_eip, stop_insn, depth); break; }
         case 0xE9: { int32_t rel = (int32_t)fetch32(c); c->eip += (uint32_t)rel; if (c->eip != stop_eip) try_recomp(c, stop_eip, stop_insn, depth); break; }
-        case 0xEB: { int8_t  rel = fetchs8(c); c->eip += (uint32_t)(int32_t)rel; break; }
+        case 0xEB: { int8_t  rel = fetchs8(c); c->eip += (uint32_t)(int32_t)rel; if (rel < 0 && c->eip != stop_eip) try_recomp_osr(c, stop_eip, stop_insn, depth); break; }
         case 0xF4: c->stop_reason = STOP_HLT; return STOP_HLT;
         case 0xF5: c->eflags ^= CF_MASK; break;
         case 0xF8: c->eflags &= ~CF_MASK; break;
@@ -1101,7 +1112,10 @@ static uint32_t x86_interp_loop(CpuState *c, uint32_t stop_eip, uint64_t stop_in
             case 0x80: case 0x81: case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87:
             case 0x88: case 0x89: case 0x8A: case 0x8B: case 0x8C: case 0x8D: case 0x8E: case 0x8F: {
                 int32_t rel = (int32_t)fetch32(c);
-                if (eval_cc(c, op2 & 0xF)) c->eip += (uint32_t)rel;
+                if (eval_cc(c, op2 & 0xF)) {
+                    c->eip += (uint32_t)rel;
+                    if (rel < 0 && c->eip != stop_eip) try_recomp_osr(c, stop_eip, stop_insn, depth);
+                }
                 break;
             }
             case 0x90: case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:
@@ -1331,7 +1345,7 @@ void x86_exec_until(CpuState *c, uint32_t stop_eip, uint64_t stop_insn, int dept
 
 __attribute__((export_name("x86_step_one")))
 void x86_step_one(CpuState *c) {
-    (void)x86_interp_loop(c, 0xFFFFFFFFu, c->insn_count + 1u, 32);
+    (void)x86_interp_loop(c, 0xFFFFFFFFu, c->insn_count + 1u, 10000);
 }
 
 __attribute__((export_name("x86_run")))

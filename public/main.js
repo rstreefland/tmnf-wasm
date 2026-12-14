@@ -558,9 +558,11 @@ async function launch() {
     });
     appendLog(`[VFS] Preloaded ${bootFiles.length} assets into RAM (${opfsFiles.size} OPFS disk handles ready for on-demand streaming).`);
 
-    // Silently warm Stadium.pak & core track assets in background
-    disk.preloadFiles([
+    // Build background warm list (Stadium.pak, Game.pak, Stadium textures/moods, StadiumCar)
+    // Started gently after menu renders so boot stays instant and tracks load from RAM!
+    const bgWarmFiles = [
       'Packs/Stadium.pak',
+      'Packs/Game.pak',
       'GameData/Skins/Vehicles/StadiumCar/Other.zip',
       'GameData/Stadium/Media/Texture/Image/LoadScreen.dds',
       'GameData/Stadium/Media/Moods/Sunset/SkyColor.tga',
@@ -569,7 +571,18 @@ async function launch() {
       'GameData/Stadium/Media/Audio/Sound/Wav/AmbStadium.ogg',
       'GameData/Interface/Media/Texture/Image/EditorBackground.dds',
       'GameData/Vehicles/Media/Audio/Sound/WavData/SportCarEngineIdle.wav',
-    ]).catch(() => {});
+    ];
+    const bgWarmSet = new Set(bgWarmFiles.map((p) => p.toLowerCase()));
+    for (const [k, f] of Object.entries(installedMeta.files || {})) {
+      if (bgWarmSet.has(k) || bootSet.has(k)) continue;
+      if (k.startsWith('gamedata/stadium/media/moods/') ||
+          k.startsWith('gamedata/stadium/media/texture/') ||
+          k.startsWith('gamedata/vehicles/media/')) {
+        bgWarmSet.add(k);
+        bgWarmFiles.push(f.path);
+      }
+    }
+    let bgWarmStarted = false;
 
     const cfg = getSelectedConfig();
     applyCanvasSize(cfg.width, cfg.height);
@@ -656,6 +669,9 @@ async function launch() {
           do {
             const drawsBefore = runtime.d3d9.drawCalls;
             const framesBefore = runtime.d3d9.frames;
+            const texBefore = runtime.d3d9.texturesCreated;
+            const vsBefore = runtime.d3d9.shadersCreated.vs;
+            const psBefore = runtime.d3d9.shadersCreated.ps;
             const budget = 25000000;
             res = runtime.stepFrame(budget);
             if (res.status === 'error') {
@@ -665,8 +681,21 @@ async function launch() {
             }
             const frameDraws = runtime.d3d9.drawCalls - drawsBefore;
             const presented = runtime.d3d9.frames > framesBefore;
-            if (booting || !presented || frameDraws > 22 || runtime.win32.msgQueue.length > 0) break;
-          } while (performance.now() - tickStart < 65 && !runtime.win32.exited);
+            const loadingAssets = (runtime.d3d9.texturesCreated > texBefore) ||
+              (runtime.d3d9.shadersCreated.vs > vsBefore) ||
+              (runtime.d3d9.shadersCreated.ps > psBefore);
+            if (booting) {
+              // During boot, burst up to 50ms per rAF for fast startup while keeping progress bar smooth
+              if (runtime.d3d9.frames >= 2 || performance.now() - tickStart >= 50) break;
+              continue;
+            }
+            if (runtime.win32.msgQueue.length > 0) break;
+            // Non-presenting CPU bursts (track decompression/build) or active asset-streaming frames:
+            // keep bursting up to 60ms per rAF so track loads finish near-instantly!
+            if (!presented || loadingAssets) continue;
+            // Interactive menu/3D race frame: yield after presenting for smooth 60 FPS + low input latency
+            if (frameDraws > 22) break;
+          } while (performance.now() - tickStart < 60 && !runtime.win32.exited);
 
           if (booting) {
             const prog = Math.min(99, 80 + (runtime.mem.insnCount / 1450000000) * 19);
@@ -675,6 +704,9 @@ async function launch() {
               booting = false;
               overlay.classList.add('hidden');
             }
+          } else if (!bgWarmStarted && runtime.d3d9.frames >= 8) {
+            bgWarmStarted = true;
+            disk.preloadFiles(bgWarmFiles, null, { background: true, maxBytes: 240 * 1024 * 1024 }).catch(() => {});
           }
         } catch (err) {
           console.error('[tick error]', err);

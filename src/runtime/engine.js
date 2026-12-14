@@ -345,24 +345,22 @@ export class TmWasmRuntime {
   // Run up to maxSteps instructions (or until Present/Sleep yield or error)
   stepFrame(maxSteps = 5000000) {
     this.net?.pumpCallbacks();
-    if (this.jit && this.jit.enabled) {
-      if (this.options.syncJit) {
-        const eips = [];
-        while (eips.length < 48) {
-          const eip = this.wasmCore.x86_jit_pop_hot() >>> 0;
-          if (!eip) break;
-          eips.push(eip);
-        }
-        if (eips.length > 0) this.jit.compileBatchSync(eips);
-      } else {
-        this.jit.drainHotQueue(48);
-      }
+    const jit = this.jit && this.jit.enabled ? this.jit : null;
+    const jitPending = jit && this.wasmCore.x86_jit_pending;
+    if (jit) {
+      jit.compileHotFast(128);
     }
     this.win32.shouldYield = false;
     let remaining = maxSteps;
     while (remaining > 0 && !this.win32.shouldYield && !this.win32.exited) {
+      // Mid-step JIT flush: when hot functions accumulate during a long burst
+      // (boot or track loading), run in 2M-insn slices so newly hot code is
+      // compiled immediately instead of running tens of millions of insns interpreted.
+      const slice = (jitPending && (jitPending() > 0 || jit.totalFunctions < 2500))
+        ? Math.min(remaining, 2000000)
+        : remaining;
       const before = this.mem.insnCount;
-      const reason = this.wasmCore.x86_run(remaining);
+      const reason = this.wasmCore.x86_run(slice);
       const ran = Math.max(1, this.mem.insnCount - before);
       remaining -= ran;
 
@@ -371,6 +369,9 @@ export class TmWasmRuntime {
       } else if (reason === STOP_THUNK) {
         this._dispatchThunk();
       } else if (reason === STOP_LIMIT) {
+        if (jitPending && jitPending() > 0) {
+          jit.compileHotFast(128);
+        }
         continue;
       } else if (reason === STOP_RET_HOST) {
         this.win32.exited = true;
@@ -379,6 +380,9 @@ export class TmWasmRuntime {
         this._logStopError(reason);
         return { status: 'error', reason, eip: this.mem.eip };
       }
+    }
+    if (jitPending && jitPending() > 0) {
+      jit.compileHotFast(128);
     }
     return { status: this.win32.exited ? 'exited' : 'running', insnCount: this.mem.insnCount };
   }
