@@ -319,7 +319,32 @@ async function testDynamicX86JitExactness() {
   assert.deepEqual(v4Jit, v4Interp, 'JIT v4 jump-table + virtual FPU + call_rm + LAHF must match interpreter bit-for-bit');
   assert.equal(v4Jit.eax & 0xFF, 120);
 
-  console.log('[PASS] Clean-room Dynamic x86-32 -> WASM JIT (integer loop + SSE + bulk-memory/FPU/FS:/leaf-inline/jump-table/call_rm bit-exact)');
+  // Test 5: Regression test — live virtual x87 FPU stack preserved across DIV/IDIV in same basic block!
+  //   fild [0x500000] (=11); fild [0x500004] (=29)  -> live in vFpu[0..1]
+  //   mov eax, 45; cdq; mov ecx, 7; idiv ecx        -> eax=6, edx=3 (must flush vFpu BEFORE div-by-zero branch!)
+  //   faddp st(1), st(0); fistp [0x500000]          -> [0x500000] = 40
+  //   add eax, [0x500000]; add eax, edx             -> 6 + 40 + 3 = 49
+  const vFpuDivCode = Uint8Array.from([
+    0xC7, 0x05, 0x00, 0x00, 0x50, 0x00, 11, 0, 0, 0, // mov dword [0x500000], 11
+    0xC7, 0x05, 0x04, 0x00, 0x50, 0x00, 29, 0, 0, 0, // mov dword [0x500004], 29
+    0xDB, 0x05, 0x00, 0x00, 0x50, 0x00,              // fild dword [0x500000]
+    0xDB, 0x05, 0x04, 0x00, 0x50, 0x00,              // fild dword [0x500004]
+    0xB8, 45, 0, 0, 0,                               // mov eax, 45
+    0x99,                                            // cdq
+    0xB9, 7, 0, 0, 0,                                // mov ecx, 7
+    0xF7, 0xF9,                                      // idiv ecx -> eax=6, edx=3
+    0xDE, 0xC1,                                      // faddp st(1), st(0) -> 40.0
+    0xDB, 0x1D, 0x00, 0x00, 0x50, 0x00,              // fistp dword [0x500000] -> 40
+    0x03, 0x05, 0x00, 0x00, 0x50, 0x00,              // add eax, [0x500000] -> 46
+    0x01, 0xD0,                                      // add eax, edx -> 49
+    0xC3,                                            // ret
+  ]);
+  const v5Interp = await runSnippet(vFpuDivCode, {}, false);
+  const v5Jit = await runSnippet(vFpuDivCode, {}, true);
+  assert.deepEqual(v5Jit, v5Interp, 'JIT virtual FPU stack must remain exact across DIV/IDIV');
+  assert.equal(v5Jit.eax, 49);
+
+  console.log('[PASS] Clean-room Dynamic x86-32 -> WASM JIT (integer loop + SSE + bulk-memory/FPU/FS:/leaf-inline/jump-table/call_rm/vFpu+IDIV bit-exact)');
 }
 
 async function testDecodersAndManifest() {

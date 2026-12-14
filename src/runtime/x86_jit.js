@@ -2324,6 +2324,9 @@ class WasmFuncEmitter {
           return;
         }
         if (m.reg === 6 || m.reg === 7) { // DIV / IDIV r/m32
+          // Flush virtual x87 FPU stack BEFORE conditional branch so the div-by-zero
+          // fallback path cannot wipe compile-time vFpu state for the non-zero else path!
+          this.emitFlushVFpu();
           this.emitReadRm32(m); this.teeL(L_T0);
           this.op(0x45);
           this.ifOp();
