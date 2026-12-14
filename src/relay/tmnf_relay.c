@@ -172,6 +172,17 @@ static bool send_all(int fd, const void *data, size_t len) {
     return true;
 }
 
+static bool spawn_detached_thread(void *(*fn)(void *), void *arg) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+    pthread_t th;
+    int rc = pthread_create(&th, &attr, fn, arg);
+    pthread_attr_destroy(&attr);
+    return rc == 0;
+}
+
 static void set_nonblock(int fd) {
     int fl = fcntl(fd, F_GETFL, 0);
     if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
@@ -1249,10 +1260,7 @@ static void ws_handle_control(WsSession *s, const char *json) {
             job->session = s;
             job->id = id;
             job->raw_json = strdup(json);
-            pthread_t th;
-            if (pthread_create(&th, NULL, ws_http_worker, job) == 0) {
-                pthread_detach(th);
-            } else {
+            if (!spawn_detached_thread(ws_http_worker, job)) {
                 free(job->raw_json);
                 ws_session_unref(s);
                 free(job);
@@ -1307,6 +1315,15 @@ static void run_ws_session(int ws_fd, const uint8_t *initial_data, size_t initia
     buf_init(&rx); buf_init(&frag);
     uint8_t frag_op = 0;
     if (initial_len > 0) buf_append(&rx, initial_data, initial_len);
+
+    uint8_t *io_buf = (uint8_t *)malloc(65536);
+    if (!io_buf) {
+        buf_free(&rx);
+        buf_free(&frag);
+        close(ws_fd);
+        ws_session_unref(s);
+        return;
+    }
 
     bool running = true;
     while (running) {
@@ -1437,22 +1454,20 @@ static void run_ws_session(int ws_fd, const uint8_t *initial_data, size_t initia
 
             if (kind == 0) { /* ws_fd */
                 if (re & (POLLERR | POLLHUP | POLLNVAL)) { running = false; break; }
-                uint8_t tmp[16384];
-                ssize_t n = recv(ws_fd, tmp, sizeof(tmp), 0);
+                ssize_t n = recv(ws_fd, io_buf, 16384, 0);
                 if (n <= 0) {
                     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
                     running = false;
                     break;
                 }
-                buf_append(&rx, tmp, (size_t)n);
+                buf_append(&rx, io_buf, (size_t)n);
             } else if (kind == 1) { /* UDP */
                 if (!s->udps[idx].used) continue;
-                uint8_t pkt[65536];
                 struct sockaddr_in from; socklen_t flen = sizeof(from);
-                ssize_t n = recvfrom(s->udps[idx].fd, pkt, sizeof(pkt), 0, (struct sockaddr *)&from, &flen);
+                ssize_t n = recvfrom(s->udps[idx].fd, io_buf, 65536, 0, (struct sockaddr *)&from, &flen);
                 if (n > 0) {
                     ws_send_bin(s, BIN_UDP_DATA, s->udps[idx].id,
-                                ntohl(from.sin_addr.s_addr), ntohs(from.sin_port), pkt, (size_t)n);
+                                ntohl(from.sin_addr.s_addr), ntohs(from.sin_port), io_buf, (size_t)n);
                 }
             } else if (kind == 2) { /* TCP */
                 if (!s->tcps[idx].used) continue;
@@ -1480,10 +1495,9 @@ static void run_ws_session(int ws_fd, const uint8_t *initial_data, size_t initia
                         ws_send_text(s, msg);
                     }
                 } else {
-                    uint8_t chunk[16384];
-                    ssize_t n = recv(tfd, chunk, sizeof(chunk), 0);
+                    ssize_t n = recv(tfd, io_buf, 16384, 0);
                     if (n > 0) {
-                        ws_send_bin(s, BIN_TCP_DATA, tid, 0, 0, chunk, (size_t)n);
+                        ws_send_bin(s, BIN_TCP_DATA, tid, 0, 0, io_buf, (size_t)n);
                     } else if (n == 0) {
                         char msg[128];
                         snprintf(msg, sizeof(msg), "{\"op\":\"tcp_eof\",\"id\":%u}", tid);
@@ -1541,6 +1555,7 @@ static void run_ws_session(int ws_fd, const uint8_t *initial_data, size_t initia
     for (int i = 0; i < MAX_TCP_SOCKS; i++) if (s->tcps[i].used) close(s->tcps[i].fd);
     for (int i = 0; i < MAX_TCP_SRVS; i++)  if (s->srvs[i].used) close(s->srvs[i].fd);
     close(ws_fd);
+    free(io_buf);
     buf_free(&rx);
     buf_free(&frag);
     ws_session_unref(s);
@@ -1852,10 +1867,7 @@ int main(void) {
             if (errno == EINTR) continue;
             continue;
         }
-        pthread_t th;
-        if (pthread_create(&th, NULL, client_thread, (void *)(intptr_t)cfd) == 0) {
-            pthread_detach(th);
-        } else {
+        if (!spawn_detached_thread(client_thread, (void *)(intptr_t)cfd)) {
             close(cfd);
         }
     }
