@@ -2,7 +2,7 @@
 
 A **100% static, zero-server, clean-room** WebAssembly + WebGL2 + Web Audio runtime that runs TrackMania Nations Forever (`TmForever.exe`) directly in the browser — designed for GitHub Pages.
 
-**Zero copyrighted game files, binaries, or recompiled game code are stored or served in this repository.** Users supply their own official `tmnationsforever_setup.exe` (or local installation folder) in the browser.
+**Zero copyrighted game files, binaries, or recompiled game code are stored or served in this repository.** Users supply their own official `tmnationsforever_setup.exe` in the browser.
 
 ## Features
 

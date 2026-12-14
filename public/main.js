@@ -44,10 +44,8 @@ const dropzone = document.getElementById('dropzone');
 const installedCard = document.getElementById('installedCard');
 const installedInfo = document.getElementById('installedInfo');
 const btnPickExe = document.getElementById('btnPickExe');
-const btnPickFolder = document.getElementById('btnPickFolder');
 const btnReimport = document.getElementById('btnReimport');
 const inputExe = document.getElementById('inputExe');
-const inputFolder = document.getElementById('inputFolder');
 const btnSetupOnline = document.getElementById('btnSetupOnline');
 const onlinePanel = document.getElementById('onlinePanel');
 const onlineStatusPill = document.getElementById('onlineStatusPill');
@@ -464,10 +462,9 @@ async function runImportWorker(payload) {
   importing = true;
   btnStart.disabled = true;
   btnPickExe.disabled = true;
-  btnPickFolder.disabled = true;
   showError('');
   setProgress(2, 'Preparing game files...', true);
-  appendLog(`[Import] Starting ${payload.type === 'import-exe' ? payload.file.name : 'folder import'}...`);
+  appendLog(`[Import] Starting ${payload.file.name}...`);
 
   const workerUrl = new URL('./src/runtime/import_worker.js', window.location.href);
   const worker = new Worker(workerUrl, { type: 'module' });
@@ -481,7 +478,6 @@ async function runImportWorker(payload) {
         worker.terminate();
         importing = false;
         btnPickExe.disabled = false;
-        btnPickFolder.disabled = false;
         appendLog(`[Import] Extracted ${m.meta.fileCount} files (${(m.meta.totalBytes / 1048576).toFixed(0)} MB) in ${m.secs}s!`);
         if (navigator.serviceWorker?.controller) {
           navigator.serviceWorker.controller.postMessage({ type: 'clear-cache' });
@@ -492,7 +488,6 @@ async function runImportWorker(payload) {
         worker.terminate();
         importing = false;
         btnPickExe.disabled = false;
-        btnPickFolder.disabled = false;
         appendLog(`[Import ERROR] ${m.message}`);
         setProgress(0, '', false);
         showError('Could not import game files: ' + m.message);
@@ -503,7 +498,6 @@ async function runImportWorker(payload) {
       worker.terminate();
       importing = false;
       btnPickExe.disabled = false;
-      btnPickFolder.disabled = false;
       const msg = err?.message || 'Unexpected error';
       appendLog(`[Import ERROR] ${msg}`);
       setProgress(0, '', false);
@@ -521,16 +515,9 @@ function importExeFile(file) {
 }
 
 btnPickExe.addEventListener('click', () => inputExe.click());
-btnPickFolder.addEventListener('click', () => inputFolder.click());
 inputExe.addEventListener('change', () => {
   if (inputExe.files?.[0]) importExeFile(inputExe.files[0]);
   inputExe.value = '';
-});
-inputFolder.addEventListener('change', () => {
-  if (inputFolder.files && inputFolder.files.length > 0) {
-    runImportWorker({ type: 'import-folder', files: Array.from(inputFolder.files) });
-  }
-  inputFolder.value = '';
 });
 
 dropzone.addEventListener('dragover', (e) => {

@@ -1,14 +1,7 @@
 // Dedicated Web Worker for fast, non-blocking client-side installation into OPFS
-// Supports:
-//   1. Importing official tmnationsforever_setup.exe (via WASM LZMA1 + Inno 5.2.3 + MSZIP CAB)
-//   2. Importing an already-installed folder of files (FileList / webkitRelativePath)
+// Unpacks the official tmnationsforever_setup.exe (via WASM LZMA1 + Inno 5.2.3 + MSZIP CAB)
 
-import {
-  openInnoSetupInstaller,
-  extractCabFile,
-  md5Bytes,
-  buildSkinsChecksumXmlFromEntries,
-} from './inno_extractor.js';
+import { openInnoSetupInstaller } from './inno_extractor.js';
 import { buildManifestFromFileList, writeOpfsFile } from './opfs_store.js';
 
 const GAME_DIR = 'tmnf_game';
@@ -19,8 +12,6 @@ self.onmessage = async (ev) => {
   try {
     if (msg.type === 'import-exe') {
       await handleImportExe(msg.file, msg.lzmaWasmUrl);
-    } else if (msg.type === 'import-folder') {
-      await handleImportFolder(msg.files);
     }
   } catch (err) {
     self.postMessage({ type: 'error', message: err?.message || String(err) });
@@ -130,129 +121,5 @@ async function handleImportExe(file, lzmaWasmUrl) {
     type: 'done',
     meta,
     secs,
-  });
-}
-
-async function handleImportFolder(files) {
-  // Normalize paths by finding the directory containing TmForever.exe
-  const entries = [];
-  let prefix = null;
-  for (const f of files) {
-    const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/').replace(/^\/+/, '');
-    if (rel.toLowerCase().endsWith('/tmforever.exe') || rel.toLowerCase() === 'tmforever.exe') {
-      const idx = rel.lastIndexOf('/');
-      prefix = idx >= 0 ? rel.slice(0, idx + 1) : '';
-      break;
-    }
-  }
-  if (prefix === null) {
-    throw new Error('Selected folder does not contain TmForever.exe. Please select your TrackMania Nations Forever install folder.');
-  }
-
-  for (const f of files) {
-    const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/').replace(/^\/+/, '');
-    if (prefix && !rel.startsWith(prefix)) continue;
-    const trimmed = rel.slice(prefix.length);
-    if (!trimmed || trimmed.endsWith('/.DS_Store') || trimmed === '.DS_Store') continue;
-    entries.push({ file: f, relPath: trimmed });
-  }
-
-  const root = await navigator.storage.getDirectory();
-  try { await root.removeEntry(GAME_DIR, { recursive: true }); } catch {}
-  try { await root.removeEntry(META_DIR, { recursive: true }); } catch {}
-
-  const dirCache = new Map();
-  const getDirCached = async (dirPath) => {
-    const key = dirPath.toLowerCase();
-    if (dirCache.has(key)) return dirCache.get(key);
-    const parts = dirPath ? dirPath.split('/').filter(Boolean) : [];
-    let cur = await root.getDirectoryHandle(GAME_DIR, { create: true });
-    for (const p of parts) cur = await cur.getDirectoryHandle(p, { create: true });
-    dirCache.set(key, cur);
-    return cur;
-  };
-
-  const installedList = [];
-  const skinChecksums = [];
-  let hasD3dx = false;
-  let lastReport = 0;
-  const t0 = performance.now();
-
-  for (let i = 0; i < entries.length; i++) {
-    const { file, relPath } = entries[i];
-    let bytes = new Uint8Array(await file.arrayBuffer());
-    const low = relPath.toLowerCase();
-    if (low === 'd3dx9_30.dll') hasD3dx = true;
-    if (low === 'nadeo.ini') {
-      const txt = new TextDecoder('latin1').decode(bytes);
-      if (!/distro\s*=/i.test(txt)) {
-        bytes = new TextEncoder().encode(txt.trimEnd() + '\r\nDistro=MILIN\r\n');
-      }
-    }
-    if (low.endsWith('apr2006_d3dx9_30_x86.cab') && !hasD3dx) {
-      try {
-        const dll = extractCabFile(bytes, 'd3dx9_30.dll');
-        if (dll) {
-          const dir = await getDirCached('');
-          const fh = await dir.getFileHandle('d3dx9_30.dll', { create: true });
-          if (typeof fh.createSyncAccessHandle === 'function') {
-            const sah = await fh.createSyncAccessHandle();
-            try { sah.truncate(0); sah.write(dll, { at: 0 }); } finally { sah.close(); }
-          } else {
-            const w = await fh.createWritable(); await w.write(dll); await w.close();
-          }
-          installedList.push({ path: 'd3dx9_30.dll', size: dll.length });
-          hasD3dx = true;
-        }
-      } catch {}
-    }
-
-    const idx = relPath.lastIndexOf('/');
-    const parent = idx >= 0 ? relPath.slice(0, idx) : '';
-    const name = idx >= 0 ? relPath.slice(idx + 1) : relPath;
-    const dir = await getDirCached(parent);
-    const fh = await dir.getFileHandle(name, { create: true });
-    if (typeof fh.createSyncAccessHandle === 'function') {
-      const sah = await fh.createSyncAccessHandle();
-      try { sah.truncate(0); sah.write(bytes, { at: 0 }); } finally { sah.close(); }
-    } else {
-      const w = await fh.createWritable(); await w.write(bytes); await w.close();
-    }
-    installedList.push({ path: relPath, size: bytes.length });
-    if (low.startsWith('gamedata/skins/')) {
-      skinChecksums.push({ path: relPath, size: bytes.length, md5: md5Bytes(bytes) });
-    }
-
-    const now = performance.now();
-    if (now - lastReport > 120 || i + 1 === entries.length) {
-      lastReport = now;
-      const pctWhole = Math.round(((i + 1) / Math.max(1, entries.length)) * 100);
-      self.postMessage({
-        type: 'progress',
-        pct: 5 + ((i + 1) / Math.max(1, entries.length)) * 90,
-        text: `Copying game files (${pctWhole}%)...`,
-      });
-    }
-  }
-
-  const manifest = buildManifestFromFileList(installedList);
-  const meta = {
-    version: 1,
-    sourceName: 'Local Install Folder',
-    installedAt: new Date().toISOString(),
-    fileCount: installedList.length,
-    totalBytes: installedList.reduce((a, f) => a + f.size, 0),
-    ...manifest,
-  };
-  await writeOpfsFile(root, META_DIR, 'manifest.json', new TextEncoder().encode(JSON.stringify(meta)));
-  if (skinChecksums.length > 0) {
-    const xml = buildSkinsChecksumXmlFromEntries(skinChecksums);
-    await writeOpfsFile(root, META_DIR, 'checksum.txt', new TextEncoder().encode(xml));
-  }
-
-  self.postMessage({
-    type: 'done',
-    meta,
-    secs: ((performance.now() - t0) / 1000).toFixed(1),
   });
 }
