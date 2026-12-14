@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0f1726" />
   <title>TrackMania Nations Forever — Browser WASM</title>
   <style>
     :root {
@@ -14,28 +17,34 @@
       --text: #e2e8f0;
       --muted: #8fa3bf;
       --danger: #f87171;
+      --header-h: 54px;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       height: 100%;
+      height: 100dvh;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       overflow: hidden;
+      overscroll-behavior: none;
       display: flex;
       flex-direction: column;
+      -webkit-tap-highlight-color: transparent;
     }
     header {
-      height: 54px;
+      min-height: var(--header-h);
       background: var(--panel);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 14px;
+      padding: env(safe-area-inset-top, 0px) max(14px, env(safe-area-inset-right, 0px)) 0 max(14px, env(safe-area-inset-left, 0px));
       gap: 14px;
       font-size: 13px;
       flex-shrink: 0;
+      position: relative;
+      z-index: 40;
     }
     .brand-group {
       display: flex;
@@ -64,6 +73,45 @@
       align-items: flex-end;
       flex-wrap: nowrap;
     }
+    .controls-actions {
+      display: contents;
+    }
+    .header-mobile-actions {
+      display: none;
+      align-items: center;
+      gap: 8px;
+    }
+    .burger-btn {
+      width: 36px;
+      height: 32px;
+      padding: 0;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      border-radius: 6px;
+    }
+    .burger-btn span {
+      display: block;
+      width: 16px;
+      height: 2px;
+      background: var(--text);
+      border-radius: 2px;
+      transition: transform 0.18s ease, opacity 0.18s ease;
+    }
+    .burger-btn.open span:nth-child(1) { transform: translateY(6px) rotate(45deg); }
+    .burger-btn.open span:nth-child(2) { opacity: 0; }
+    .burger-btn.open span:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
+    #menuBackdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(4, 8, 15, 0.65);
+      backdrop-filter: blur(2px);
+      z-index: 35;
+    }
+    #menuBackdrop.open { display: block; }
     .field {
       position: relative;
       display: flex;
@@ -183,15 +231,19 @@
       overflow: hidden;
     }
     #glCanvas {
-      width: min(100%, calc((100vh - 54px) * var(--aspect, 16 / 9)));
+      width: min(100%, calc((100dvh - var(--header-h) - env(safe-area-inset-top, 0px)) * var(--aspect, 16 / 9)));
       height: auto;
       aspect-ratio: var(--aspect, 16 / 9);
-      max-height: calc(100vh - 54px);
+      max-height: calc(100dvh - var(--header-h) - env(safe-area-inset-top, 0px));
       background: #000;
       box-shadow: 0 12px 48px rgba(0, 0, 0, 0.75);
       border: 1px solid var(--border);
       cursor: crosshair;
       display: block;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
     }
     main:fullscreen #glCanvas,
     main:-webkit-full-screen #glCanvas {
@@ -385,6 +437,242 @@
       line-height: 1.45;
     }
     .error-msg.hidden { display: none; }
+
+    /* ---- Mobile Touch Controls Overlay (Virtual Joystick + Quick Track Actions) ---- */
+    #touchControls {
+      position: absolute;
+      inset: 0;
+      z-index: 8;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
+    #touchControls.hidden { display: none; }
+    .touch-actions {
+      position: absolute;
+      left: max(16px, env(safe-area-inset-left, 0px));
+      bottom: max(18px, env(safe-area-inset-bottom, 0px));
+      display: grid;
+      grid-template-columns: repeat(2, 68px);
+      gap: 10px;
+      pointer-events: auto;
+      touch-action: none;
+    }
+    .touch-btn {
+      height: 44px;
+      padding: 0 6px;
+      border-radius: 12px;
+      background: rgba(15, 23, 38, 0.62);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: rgba(241, 245, 249, 0.92);
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: none;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+    }
+    .touch-btn.pressed, .touch-btn:active {
+      background: rgba(56, 189, 248, 0.38);
+      border-color: var(--accent);
+      color: #fff;
+      transform: scale(0.95);
+    }
+    .joystick-zone {
+      position: absolute;
+      right: max(18px, env(safe-area-inset-right, 0px));
+      bottom: max(18px, env(safe-area-inset-bottom, 0px));
+      width: 146px;
+      height: 146px;
+      border-radius: 50%;
+      background: radial-gradient(circle at center, rgba(15, 23, 38, 0.45) 0%, rgba(15, 23, 38, 0.72) 100%);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 2px solid rgba(148, 163, 184, 0.34);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55), inset 0 0 18px rgba(56, 189, 248, 0.08);
+      pointer-events: auto;
+      touch-action: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .joystick-zone.active {
+      border-color: rgba(56, 189, 248, 0.65);
+    }
+    .joy-dir {
+      position: absolute;
+      font-size: 11px;
+      font-weight: 800;
+      color: rgba(148, 163, 184, 0.45);
+      pointer-events: none;
+      transition: color 0.06s ease, transform 0.06s ease;
+    }
+    .joy-dir.up    { top: 10px; left: 50%; transform: translateX(-50%); }
+    .joy-dir.down  { bottom: 10px; left: 50%; transform: translateX(-50%); }
+    .joy-dir.left  { left: 12px; top: 50%; transform: translateY(-50%); }
+    .joy-dir.right { right: 12px; top: 50%; transform: translateY(-50%); }
+    .joy-dir.up.on    { color: var(--lime); text-shadow: 0 0 10px rgba(163, 230, 53, 0.85); }
+    .joy-dir.down.on  { color: var(--danger); text-shadow: 0 0 10px rgba(248, 113, 113, 0.85); }
+    .joy-dir.left.on,
+    .joy-dir.right.on { color: var(--accent); text-shadow: 0 0 10px rgba(56, 189, 248, 0.85); }
+    .joystick-knob {
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #38bdf8 0%, #0284c7 62%, #0c4a6e 100%);
+      border: 2px solid rgba(224, 242, 254, 0.78);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6), inset 0 2px 6px rgba(255, 255, 255, 0.35);
+      pointer-events: none;
+      will-change: transform;
+      transition: transform 0.08s ease-out;
+    }
+    .joystick-zone.active .joystick-knob {
+      transition: none;
+    }
+
+    /* ---- Responsive Mobile / Burger Drawer Layout ---- */
+    @media (max-width: 960px), (pointer: coarse) and (max-height: 540px) {
+      :root { --header-h: 44px; }
+      header {
+        padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+        gap: 8px;
+      }
+      .brand-group { gap: 8px; }
+      .brand { font-size: 13px; }
+      .fps-pill { font-size: 11px; padding: 3px 6px; }
+      .header-mobile-actions { display: flex; }
+      .controls {
+        position: fixed;
+        top: calc(var(--header-h) + env(safe-area-inset-top, 0px));
+        right: 0;
+        width: min(320px, 100vw);
+        max-height: calc(100dvh - var(--header-h) - env(safe-area-inset-top, 0px));
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        background: var(--panel);
+        border-left: 1px solid var(--border);
+        border-bottom: 1px solid var(--border);
+        border-bottom-left-radius: 12px;
+        padding: 14px max(14px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) 14px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+        z-index: 45;
+        display: none;
+      }
+      .controls.open { display: flex; }
+      .controls .field { width: 100%; gap: 4px; }
+      .controls .field label { font-size: 10.5px; }
+      .controls select,
+      .controls input[type="number"],
+      .controls input[type="text"] {
+        width: 100%;
+        height: 38px;
+        font-size: 16px;
+        padding: 6px 10px;
+      }
+      .controls-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        padding-top: 4px;
+        border-top: 1px solid var(--border);
+      }
+      .controls-actions button {
+        height: 38px;
+        font-size: 12.5px;
+        font-weight: 600;
+      }
+      .custom-res-popover {
+        position: static;
+        width: 100%;
+        min-width: 0;
+        margin-top: 4px;
+        box-shadow: none;
+      }
+      .custom-res-inputs input { flex: 1; width: auto; height: 36px; font-size: 16px; }
+      #overlay {
+        padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+        justify-content: flex-start;
+      }
+      .loader-box {
+        margin: auto 0;
+        padding: 16px;
+        gap: 10px;
+      }
+      .loader-title { font-size: 16px; }
+      .relay-input-row input { font-size: 16px; height: 36px; }
+      #statsOverlay {
+        top: 8px;
+        left: max(8px, env(safe-area-inset-left, 0px));
+        font-size: 10.5px;
+        padding: 7px 9px;
+      }
+    }
+
+    /* Portrait phone: anchor landscape game canvas near top so bottom joystick never covers the road */
+    @media (max-width: 600px) and (orientation: portrait) {
+      main {
+        align-items: flex-start;
+        padding-top: 18px;
+      }
+      #glCanvas {
+        width: 100%;
+        max-height: calc(100dvh - var(--header-h) - 210px);
+        border-left: none;
+        border-right: none;
+      }
+      .touch-actions {
+        bottom: max(28px, env(safe-area-inset-bottom, 0px));
+      }
+      .joystick-zone {
+        bottom: max(26px, env(safe-area-inset-bottom, 0px));
+      }
+    }
+
+    /* Compact landscape phone (e.g. iPhone 852×393): keep controls sleek and fit full drawer without scrolling */
+    @media (max-height: 460px) and (orientation: landscape) {
+      :root { --header-h: 38px; }
+      #glCanvas {
+        border-top: none;
+        border-bottom: none;
+      }
+      .controls {
+        padding: 10px max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) 12px;
+        gap: 8px;
+      }
+      .controls .field { gap: 2px; }
+      .controls .field label { font-size: 9.5px; }
+      .controls select,
+      .controls input[type="number"],
+      .controls input[type="text"] {
+        height: 32px;
+        font-size: 14px;
+        padding: 4px 8px;
+      }
+      .controls-actions { gap: 6px; padding-top: 2px; }
+      .controls-actions button { height: 32px; font-size: 12px; }
+      .joystick-zone {
+        width: 126px;
+        height: 126px;
+        right: max(14px, env(safe-area-inset-right, 0px));
+        bottom: max(12px, env(safe-area-inset-bottom, 0px));
+      }
+      .joystick-knob { width: 50px; height: 50px; }
+      .touch-actions {
+        left: max(12px, env(safe-area-inset-left, 0px));
+        bottom: max(12px, env(safe-area-inset-bottom, 0px));
+        grid-template-columns: repeat(2, 62px);
+        gap: 7px;
+      }
+      .touch-btn { height: 38px; font-size: 11px; }
+    }
   </style>
 </head>
 <body>
@@ -393,11 +681,23 @@
       <div class="brand">TMNF WASM</div>
       <div class="fps-pill">FPS: <b id="stFps">0</b></div>
     </div>
-    <div class="controls">
+    <div class="header-mobile-actions">
+      <button type="button" id="btnMobilePause" class="ghost" style="height:32px; padding:0 10px; font-size:12px;">Pause</button>
+      <button type="button" id="btnMenu" class="burger-btn" aria-label="Settings menu" aria-expanded="false" aria-controls="controlsDrawer">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+    <div class="controls" id="controlsDrawer">
       <div class="field" id="resField">
         <label for="selRes">Resolution</label>
         <select id="selRes" title="Render Resolution">
           <option value="auto" id="optAutoRes" selected>Auto (Fit Screen)</option>
+          <optgroup label="Mobile / Phone">
+            <option value="1280x592">1280×592 (iPhone Landscape · 19.5:9)</option>
+            <option value="1138x640">1138×640 (Mobile HD · 16:9)</option>
+            <option value="960x540">960×540 (Mobile Fast · 16:9)</option>
+            <option value="854x480">854×480 (Mobile Battery · 16:9)</option>
+          </optgroup>
           <optgroup label="MacBook Retina">
             <option value="3456x2160">3456×2160 (16&quot; MacBook Pro Retina · 16:10)</option>
             <option value="3024x1890">3024×1890 (14&quot; MacBook Pro Retina · 16:10)</option>
@@ -466,12 +766,23 @@
           <option value="4">4×</option>
         </select>
       </div>
-      <button id="btnStats" title="Toggle Advanced Stats Overlay">Advanced Stats</button>
-      <button id="btnAudio">Sound: On</button>
-      <button id="btnFullscreen">Fullscreen</button>
-      <button id="btnPause">Pause</button>
+      <div class="field">
+        <label for="selTouch">Touch Controls</label>
+        <select id="selTouch" title="On-Screen Joystick &amp; Touch Controls">
+          <option value="auto" selected>Auto</option>
+          <option value="on">On</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+      <div class="controls-actions">
+        <button id="btnStats" title="Toggle Advanced Stats Overlay">Advanced Stats</button>
+        <button id="btnAudio">Sound: On</button>
+        <button id="btnFullscreen">Fullscreen</button>
+        <button id="btnPause">Pause</button>
+      </div>
     </div>
   </header>
+  <div id="menuBackdrop"></div>
 
   <main id="stage">
     <canvas id="glCanvas" width="1512" height="945"></canvas>
@@ -485,6 +796,22 @@
       <span>Shaders</span><b id="stShaders">0/0</b>
       <span>Textures</span><b id="stTex">0</b>
       <span>Instructions</span><b id="stInsn">0.0M</b>
+    </div>
+
+    <div id="touchControls" class="hidden" aria-label="Touch driving controls">
+      <div class="touch-actions">
+        <button type="button" class="touch-btn" data-key="Enter" aria-label="Respawn">Respawn</button>
+        <button type="button" class="touch-btn" data-key="Delete" aria-label="Restart track">Restart</button>
+        <button type="button" class="touch-btn" id="btnTouchCam" aria-label="Switch camera">Cam 1</button>
+        <button type="button" class="touch-btn" data-key="Escape" aria-label="Menu or Back">Menu</button>
+      </div>
+      <div class="joystick-zone" id="touchJoystick" role="application" aria-label="Car driving joystick">
+        <span class="joy-dir up" id="joyDirUp">▲</span>
+        <span class="joy-dir down" id="joyDirDown">▼</span>
+        <span class="joy-dir left" id="joyDirLeft">◀</span>
+        <span class="joy-dir right" id="joyDirRight">▶</span>
+        <div class="joystick-knob" id="touchJoystickKnob"></div>
+      </div>
     </div>
 
     <div id="overlay">

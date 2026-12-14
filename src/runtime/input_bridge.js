@@ -98,6 +98,110 @@ export function attachInputBridge(canvas, runtime) {
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+  // Direct touch -> mouse mapping on canvas so tapping TrackMania menus works immediately on iPhone/iPad
+  const toTouchCoords = (touch) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.max(0, Math.min(canvas.width - 1, Math.round((touch.clientX - rect.left) * (canvas.width / Math.max(1, rect.width)))));
+    const y = Math.max(0, Math.min(canvas.height - 1, Math.round((touch.clientY - rect.top) * (canvas.height / Math.max(1, rect.height)))));
+    return { x, y, lParam: ((y & 0xFFFF) << 16) | (x & 0xFFFF) };
+  };
+  let activeCanvasTouchId = null;
+
+  canvas.addEventListener('touchstart', (e) => {
+    if (runtime.openal) runtime.openal.unlock();
+    if (activeCanvasTouchId !== null || e.changedTouches.length === 0) return;
+    const t = e.changedTouches[0];
+    activeCanvasTouchId = t.identifier;
+    e.preventDefault();
+    const { x, y, lParam } = toTouchCoords(t);
+    if (runtime.win32) {
+      runtime.win32.cursorX = x;
+      runtime.win32.cursorY = y;
+      runtime.win32.keyState[0x01] = 1; // VK_LBUTTON
+    }
+    if (runtime.dinput) {
+      if (lastX !== null) {
+        runtime.dinput.pushMouseAxis(0, x - lastX, e.timeStamp);
+        runtime.dinput.pushMouseAxis(4, y - lastY, e.timeStamp);
+      }
+      lastX = x; lastY = y;
+      runtime.dinput.pushMouseButton(0, true, e.timeStamp);
+    }
+    pushMsg(0x0200, 1, lParam); // WM_MOUSEMOVE
+    pushMsg(0x0201, 1, lParam); // WM_LBUTTONDOWN
+  }, { passive: false });
+
+  canvas.addEventListener('touchmove', (e) => {
+    if (activeCanvasTouchId === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier !== activeCanvasTouchId) continue;
+      e.preventDefault();
+      const { x, y, lParam } = toTouchCoords(t);
+      if (runtime.win32) { runtime.win32.cursorX = x; runtime.win32.cursorY = y; }
+      if (runtime.dinput) {
+        if (lastX !== null) {
+          runtime.dinput.pushMouseAxis(0, x - lastX, e.timeStamp);
+          runtime.dinput.pushMouseAxis(4, y - lastY, e.timeStamp);
+        }
+        lastX = x; lastY = y;
+      }
+      pushMsg(0x0200, 1, lParam); // WM_MOUSEMOVE
+      break;
+    }
+  }, { passive: false });
+
+  const endCanvasTouch = (e) => {
+    if (activeCanvasTouchId === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier !== activeCanvasTouchId) continue;
+      activeCanvasTouchId = null;
+      e.preventDefault();
+      const { x, y, lParam } = toTouchCoords(t);
+      if (runtime.win32) {
+        runtime.win32.cursorX = x;
+        runtime.win32.cursorY = y;
+        runtime.win32.keyState[0x01] = 0;
+      }
+      if (runtime.dinput) runtime.dinput.pushMouseButton(0, false, e.timeStamp);
+      pushMsg(0x0202, 0, lParam); // WM_LBUTTONUP
+      break;
+    }
+  };
+  canvas.addEventListener('touchend', endCanvasTouch, { passive: false });
+  canvas.addEventListener('touchcancel', endCanvasTouch, { passive: false });
+
+  // Virtual key emitter for mobile touch joystick & action buttons (shares exact DirectInput8 + Win32 path)
+  const virtualDown = new Set();
+  const codeToVk = (code) => {
+    if (CODE_TO_VK[code]) return CODE_TO_VK[code];
+    if (code.startsWith('Key')) return code.charCodeAt(3);
+    if (code.startsWith('Digit')) return code.charCodeAt(5);
+    return 0;
+  };
+  const setVirtualKey = (code, down, ts = performance.now()) => {
+    const isDown = !!down;
+    if (isDown) {
+      if (virtualDown.has(code)) return;
+      virtualDown.add(code);
+      if (runtime.openal) runtime.openal.unlock();
+    } else {
+      if (!virtualDown.has(code)) return;
+      virtualDown.delete(code);
+    }
+    const dik = CODE_TO_DIK[code];
+    const vk = codeToVk(code);
+    if (runtime.dinput && dik !== undefined) runtime.dinput.pushKey(dik, isDown, ts);
+    if (runtime.win32 && vk) runtime.win32.keyState[vk] = isDown ? 1 : 0;
+    if (isDown) pushMsg(0x0100, vk, 1 | ((dik || 0) << 16));
+    else pushMsg(0x0101, vk, 0xC0000001 | ((dik || 0) << 16));
+  };
+  const tapVirtualKey = (code, holdMs = 80) => {
+    setVirtualKey(code, true);
+    setTimeout(() => setVirtualKey(code, false), holdMs);
+  };
+
   const GAME_NO_REPEAT = new Set([
     'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space',
     'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight',
@@ -134,6 +238,8 @@ export function attachInputBridge(canvas, runtime) {
 
   // Prevent stuck keys on tab switch / focus loss
   const releaseAll = () => {
+    virtualDown.clear();
+    activeCanvasTouchId = null;
     runtime.dinput?.releaseAllKeys();
     if (runtime.win32?.keyState) runtime.win32.keyState.fill(0);
   };
@@ -141,4 +247,6 @@ export function attachInputBridge(canvas, runtime) {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) releaseAll();
   });
+
+  return { setVirtualKey, tapVirtualKey, releaseAll };
 }

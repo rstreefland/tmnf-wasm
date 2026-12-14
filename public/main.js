@@ -27,6 +27,10 @@ const statsOverlay = document.getElementById('statsOverlay');
 const btnAudio = document.getElementById('btnAudio');
 const btnFullscreen = document.getElementById('btnFullscreen');
 const btnPause = document.getElementById('btnPause');
+const btnMobilePause = document.getElementById('btnMobilePause');
+const btnMenu = document.getElementById('btnMenu');
+const controlsDrawer = document.getElementById('controlsDrawer');
+const menuBackdrop = document.getElementById('menuBackdrop');
 const selRes = document.getElementById('selRes');
 const optAutoRes = document.getElementById('optAutoRes');
 const optCustomGroup = document.getElementById('optCustomGroup');
@@ -39,6 +43,15 @@ const btnApplyCustomRes = document.getElementById('btnApplyCustomRes');
 const btnCancelCustomRes = document.getElementById('btnCancelCustomRes');
 const selQuality = document.getElementById('selQuality');
 const selAA = document.getElementById('selAA');
+const selTouch = document.getElementById('selTouch');
+const touchControls = document.getElementById('touchControls');
+const touchJoystick = document.getElementById('touchJoystick');
+const touchJoystickKnob = document.getElementById('touchJoystickKnob');
+const joyDirUp = document.getElementById('joyDirUp');
+const joyDirDown = document.getElementById('joyDirDown');
+const joyDirLeft = document.getElementById('joyDirLeft');
+const joyDirRight = document.getElementById('joyDirRight');
+const btnTouchCam = document.getElementById('btnTouchCam');
 
 const dropzone = document.getElementById('dropzone');
 const installedCard = document.getElementById('installedCard');
@@ -65,10 +78,26 @@ const stShaders = document.getElementById('stShaders');
 const stTex = document.getElementById('stTex');
 const stInsn = document.getElementById('stInsn');
 
+function isMobileDevice() {
+  const ua = navigator.userAgent || '';
+  const isIos = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android|Mobile/i.test(ua);
+  const coarse = window.matchMedia?.('(pointer: coarse)')?.matches || false;
+  const shortSide = Math.min(window.screen?.width || 1920, window.screen?.height || 1080);
+  return isIos || isAndroid || (coarse && shortSide <= 900);
+}
+
+function isPhoneDevice() {
+  if (!isMobileDevice()) return false;
+  const shortSide = Math.min(window.screen?.width || 1920, window.screen?.height || 1080);
+  return shortSide <= 540 || /iPhone|iPod/i.test(navigator.userAgent || '');
+}
+
 const params = new URLSearchParams(window.location.search);
 const savedRes = (params.get('res') || localStorage.getItem('tmnf_res') || '').trim().toLowerCase();
-const savedQuality = params.get('quality') || localStorage.getItem('tmnf_quality') || 'pc2';
+const savedQuality = params.get('quality') || localStorage.getItem('tmnf_quality') || (isPhoneDevice() ? 'pc1' : 'pc2');
 const savedAA = params.get('aa') || localStorage.getItem('tmnf_aa') || 'auto';
+const savedTouch = (params.get('touch') || localStorage.getItem('tmnf_touch') || 'auto').trim().toLowerCase();
 const savedRelay = (params.get('relay') ?? localStorage.getItem('tmnf_relay') ?? '').trim();
 
 function parseWxH(str) {
@@ -81,11 +110,26 @@ function parseWxH(str) {
   return { width, height };
 }
 
-// Detect exact fullscreen Retina resolution (below-notch 16:10 on notched MacBooks so fullscreen has zero black bars)
+// Detect exact fullscreen Retina resolution on desktop, and crisp landscape resolution on iPhone/mobile
 function resolveAutoResolution() {
   const sw = Math.round(window.screen?.width || 1920);
   const sh = Math.round(window.screen?.height || 1080);
   const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+
+  // Mobile / iPhone: iOS always reports portrait screen.width x screen.height even in landscape,
+  // and TmForever.exe requires a landscape aspect ratio. Pick a crisp landscape resolution
+  // matching the phone's screen aspect (clamped to 16:10..21:9) within mobile GPU/RAM budgets!
+  if (isMobileDevice()) {
+    const longSide = Math.max(sw, sh);
+    const shortSide = Math.max(1, Math.min(sw, sh));
+    const aspect = Math.max(16 / 10, Math.min(21 / 9, longSide / shortSide));
+    const maxW = isPhoneDevice() ? 1280 : 1600;
+    const targetW = Math.max(640, Math.min(maxW, Math.round(longSide * Math.min(2, dpr)) & ~1));
+    const w = Math.max(960, targetW) & ~1;
+    const h = Math.max(480, Math.round(w / aspect) & ~1);
+    return { width: w, height: h, retina: false, mobile: true };
+  }
+
   const logical = `${sw}x${sh}`;
   // Apple Silicon notched displays: hardware fullscreen below camera notch is exact 16:10 Retina
   if (dpr >= 1.5) {
@@ -118,7 +162,8 @@ function resolveAutoResolution() {
 function updateAutoResLabel() {
   if (!optAutoRes) return;
   const a = resolveAutoResolution();
-  optAutoRes.textContent = `Auto (${a.width}×${a.height}${a.retina ? ' Retina' : ''})`;
+  const tag = a.mobile ? ' Mobile' : (a.retina ? ' Retina' : '');
+  optAutoRes.textContent = `Auto (${a.width}×${a.height}${tag})`;
 }
 updateAutoResLabel();
 
@@ -167,6 +212,7 @@ if (selRes) {
 let lastConfirmedRes = selRes?.value || 'auto';
 if (selQuality && Array.from(selQuality.options).some((o) => o.value === savedQuality)) selQuality.value = savedQuality;
 if (selAA && Array.from(selAA.options).some((o) => o.value === savedAA)) selAA.value = savedAA;
+if (selTouch && Array.from(selTouch.options).some((o) => o.value === savedTouch)) selTouch.value = savedTouch;
 if (inputRelay) inputRelay.value = savedRelay;
 
 // Universal Actually Portable Executable (Cosmopolitan APE) runs on Windows, macOS & Linux
@@ -375,11 +421,179 @@ for (const el of [selQuality, selAA]) {
   el?.addEventListener('change', commitSettingsChange);
 }
 
+function setMenuOpen(open) {
+  if (!controlsDrawer || !btnMenu) return;
+  const isOpen = !!open;
+  controlsDrawer.classList.toggle('open', isOpen);
+  menuBackdrop?.classList.toggle('open', isOpen);
+  btnMenu.classList.toggle('open', isOpen);
+  btnMenu.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  if (!isOpen) closeCustomResPopover(true);
+}
+
+btnMenu?.addEventListener('click', () => {
+  setMenuOpen(!controlsDrawer?.classList.contains('open'));
+});
+menuBackdrop?.addEventListener('click', () => setMenuOpen(false));
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && controlsDrawer?.classList.contains('open')) {
+    setMenuOpen(false);
+  }
+});
+
 let runtime = null;
+let inputBridge = null;
+let gameStarted = false;
 let paused = false;
 let muted = false;
 let installedMeta = null;
 let importing = false;
+
+function updateTouchControlsVisibility() {
+  if (!touchControls) return;
+  const mode = selTouch?.value || 'auto';
+  const show = gameStarted && (mode === 'on' || (mode === 'auto' && isMobileDevice()));
+  touchControls.classList.toggle('hidden', !show);
+}
+
+selTouch?.addEventListener('change', () => {
+  localStorage.setItem('tmnf_touch', selTouch.value);
+  updateTouchControlsVisibility();
+});
+
+// Hide Fullscreen button on browsers that don't support Fullscreen API (e.g. iOS Safari on iPhone)
+if (btnFullscreen && !(stage?.requestFullscreen || stage?.webkitRequestFullscreen)) {
+  btnFullscreen.style.display = 'none';
+}
+
+function syncPauseButtons() {
+  const label = paused ? 'Resume' : 'Pause';
+  if (btnPause) btnPause.textContent = label;
+  if (btnMobilePause) btnMobilePause.textContent = label;
+}
+
+// ---- Virtual Driving Joystick (bottom-right) & Quick Track Buttons (bottom-left) ----
+function initMobileTouchControls() {
+  if (touchJoystick && touchJoystickKnob) {
+    let activePtr = null;
+    const joyState = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false };
+
+    const applyJoy = (up, down, left, right, ts) => {
+      if (joyState.ArrowUp !== up) { joyState.ArrowUp = up; inputBridge?.setVirtualKey('ArrowUp', up, ts); }
+      if (joyState.ArrowDown !== down) { joyState.ArrowDown = down; inputBridge?.setVirtualKey('ArrowDown', down, ts); }
+      if (joyState.ArrowLeft !== left) { joyState.ArrowLeft = left; inputBridge?.setVirtualKey('ArrowLeft', left, ts); }
+      if (joyState.ArrowRight !== right) { joyState.ArrowRight = right; inputBridge?.setVirtualKey('ArrowRight', right, ts); }
+      joyDirUp?.classList.toggle('on', up);
+      joyDirDown?.classList.toggle('on', down);
+      joyDirLeft?.classList.toggle('on', left);
+      joyDirRight?.classList.toggle('on', right);
+    };
+
+    const updateStick = (clientX, clientY, ts) => {
+      const rect = touchJoystick.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const maxR = Math.max(24, rect.width * 0.34);
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        const s = maxR / dist;
+        dx *= s;
+        dy *= s;
+      }
+      touchJoystickKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+      const nx = dx / maxR;
+      const ny = dy / maxR;
+      const r = Math.min(1, dist / maxR);
+      if (r < 0.16) {
+        applyJoy(false, false, false, false, ts);
+      } else {
+        // Generous upper arc for gas + simultaneous diagonal steering; slightly firmer down threshold to prevent accidental braking
+        const up = ny < -0.22;
+        const down = ny > 0.30;
+        const left = nx < -0.24;
+        const right = nx > 0.24;
+        applyJoy(up, down, left, right, ts);
+      }
+    };
+
+    const resetStick = (ts = performance.now()) => {
+      activePtr = null;
+      touchJoystick.classList.remove('active');
+      touchJoystickKnob.style.transform = 'translate3d(0px, 0px, 0px)';
+      applyJoy(false, false, false, false, ts);
+    };
+
+    touchJoystick.addEventListener('pointerdown', (e) => {
+      if (activePtr !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activePtr = e.pointerId;
+      try { touchJoystick.setPointerCapture(e.pointerId); } catch {}
+      touchJoystick.classList.add('active');
+      updateStick(e.clientX, e.clientY, e.timeStamp);
+    });
+    touchJoystick.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== activePtr) return;
+      e.preventDefault();
+      updateStick(e.clientX, e.clientY, e.timeStamp);
+    });
+    const endStick = (e) => {
+      if (e.pointerId !== activePtr) return;
+      e.preventDefault();
+      resetStick(e.timeStamp);
+    };
+    touchJoystick.addEventListener('pointerup', endStick);
+    touchJoystick.addEventListener('pointercancel', endStick);
+    touchJoystick.addEventListener('lostpointercapture', () => {
+      if (activePtr !== null) resetStick();
+    });
+    window.addEventListener('blur', () => resetStick());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) resetStick();
+    });
+  }
+
+  // Bottom-left quick track action buttons (Respawn / Restart / Menu)
+  for (const btn of document.querySelectorAll('#touchControls .touch-btn[data-key]')) {
+    const code = btn.getAttribute('data-key');
+    let ptrId = null;
+    const release = (ts) => {
+      if (ptrId === null) return;
+      ptrId = null;
+      btn.classList.remove('pressed');
+      inputBridge?.setVirtualKey(code, false, ts);
+    };
+    btn.addEventListener('pointerdown', (e) => {
+      if (ptrId !== null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      ptrId = e.pointerId;
+      try { btn.setPointerCapture(e.pointerId); } catch {}
+      btn.classList.add('pressed');
+      inputBridge?.setVirtualKey(code, true, e.timeStamp);
+    });
+    btn.addEventListener('pointerup', (e) => { if (e.pointerId === ptrId) { e.preventDefault(); release(e.timeStamp); } });
+    btn.addEventListener('pointercancel', (e) => { if (e.pointerId === ptrId) release(e.timeStamp); });
+    btn.addEventListener('lostpointercapture', () => release(performance.now()));
+  }
+
+  // Camera cycler button (Cam 1 -> Cam 2 -> Cam 3)
+  if (btnTouchCam) {
+    let camIdx = 1;
+    btnTouchCam.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      camIdx = (camIdx % 3) + 1;
+      btnTouchCam.textContent = `Cam ${camIdx}`;
+      btnTouchCam.classList.add('pressed');
+      inputBridge?.tapVirtualKey(`Digit${camIdx}`, 90);
+      setTimeout(() => btnTouchCam.classList.remove('pressed'), 120);
+    });
+  }
+}
+initMobileTouchControls();
 
 function appendLog(msg) {
   console.log(msg);
@@ -406,6 +620,7 @@ btnStats?.addEventListener('click', () => {
   if (!statsOverlay) return;
   const open = statsOverlay.classList.toggle('hidden') === false;
   btnStats.classList.toggle('active', open);
+  setMenuOpen(false);
 });
 
 btnAudio.addEventListener('click', () => {
@@ -416,14 +631,17 @@ btnAudio.addEventListener('click', () => {
 
 btnFullscreen.addEventListener('click', () => {
   const target = stage || canvas;
-  if (!document.fullscreenElement) target.requestFullscreen?.();
-  else document.exitFullscreen?.();
+  setMenuOpen(false);
+  if (!document.fullscreenElement) (target.requestFullscreen || target.webkitRequestFullscreen)?.call(target);
+  else (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
 });
 
-btnPause.addEventListener('click', () => {
+const togglePause = () => {
   paused = !paused;
-  btnPause.textContent = paused ? 'Resume' : 'Pause';
-});
+  syncPauseButtons();
+};
+btnPause.addEventListener('click', () => { togglePause(); setMenuOpen(false); });
+btnMobilePause?.addEventListener('click', togglePause);
 
 // ---- Optional Service Worker Registration (best-effort; primary VFS reads use direct OPFS Blob URLs) ----
 async function ensureServiceWorkerReady() {
@@ -715,7 +933,7 @@ async function launch() {
     await runtime.init(coreBytes, exeBytes, { d3dx9Bytes, mapText });
     runtime.d3d9.backend = renderer;
     runtime.openal.unlock(preAudioCtx);
-    attachInputBridge(canvas, runtime);
+    inputBridge = attachInputBridge(canvas, runtime);
 
     setProgress(80, 'Starting TrackMania...', true);
     let lastTs = performance.now();
@@ -773,11 +991,14 @@ async function launch() {
             setProgress(prog, 'Almost ready...', true);
             if (runtime.d3d9.frames >= 2) {
               booting = false;
+              gameStarted = true;
               overlay.classList.add('hidden');
+              updateTouchControlsVisibility();
             }
           } else if (!bgWarmStarted && runtime.d3d9.frames >= 8) {
             bgWarmStarted = true;
-            disk.preloadFiles(bgWarmFiles, null, { background: true, maxBytes: 240 * 1024 * 1024 }).catch(() => {});
+            const bgLimit = isMobileDevice() ? 64 * 1024 * 1024 : 240 * 1024 * 1024;
+            disk.preloadFiles(bgWarmFiles, null, { background: true, maxBytes: bgLimit }).catch(() => {});
           }
         } catch (err) {
           console.error('[tick error]', err);
