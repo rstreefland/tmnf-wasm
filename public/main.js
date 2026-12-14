@@ -26,6 +26,8 @@ const btnStats = document.getElementById('btnStats');
 const statsOverlay = document.getElementById('statsOverlay');
 const btnAudio = document.getElementById('btnAudio');
 const btnFullscreen = document.getElementById('btnFullscreen');
+const btnImmersive = document.getElementById('btnImmersive');
+const btnImmersiveMenu = document.getElementById('btnImmersiveMenu');
 const btnPause = document.getElementById('btnPause');
 const btnMobilePause = document.getElementById('btnMobilePause');
 const btnMenu = document.getElementById('btnMenu');
@@ -302,7 +304,9 @@ function getSelectedConfig() {
 }
 
 function updateFullscreenFit() {
-  if (!document.fullscreenElement) {
+  const isFs = !!document.fullscreenElement;
+  const isImm = document.body.classList.contains('immersive');
+  if (!isFs && !isImm) {
     canvas.classList.remove('fs-fill');
     return;
   }
@@ -312,9 +316,9 @@ function updateFullscreenFit() {
   const vh = window.innerHeight || 10;
   const cAspect = cw / ch;
   const vAspect = vw / vh;
-  // Eliminate tiny black bars caused by macOS camera-notch safe-area differences (<= 4.5% aspect delta)
+  // Eliminate tiny black bars caused by notch/safe-area differences (<= 4.5% desktop, <= 7% mobile immersive)
   const relDiff = Math.abs(vAspect - cAspect) / vAspect;
-  canvas.classList.toggle('fs-fill', relDiff <= 0.045);
+  canvas.classList.toggle('fs-fill', relDiff <= (isImm ? 0.07 : 0.045));
 }
 
 function applyCanvasSize(w, h) {
@@ -326,7 +330,9 @@ function applyCanvasSize(w, h) {
 document.addEventListener('fullscreenchange', updateFullscreenFit);
 window.addEventListener('resize', () => {
   updateAutoResLabel();
+  updateImmersiveMode();
   updateFullscreenFit();
+  updateTouchControlsVisibility();
 });
 {
   const cfg = getSelectedConfig();
@@ -422,16 +428,21 @@ for (const el of [selQuality, selAA]) {
 }
 
 function setMenuOpen(open) {
-  if (!controlsDrawer || !btnMenu) return;
+  if (!controlsDrawer) return;
   const isOpen = !!open;
   controlsDrawer.classList.toggle('open', isOpen);
   menuBackdrop?.classList.toggle('open', isOpen);
-  btnMenu.classList.toggle('open', isOpen);
-  btnMenu.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  btnMenu?.classList.toggle('open', isOpen);
+  btnMenu?.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  btnImmersiveMenu?.classList.toggle('open', isOpen);
+  btnImmersiveMenu?.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
   if (!isOpen) closeCustomResPopover(true);
 }
 
 btnMenu?.addEventListener('click', () => {
+  setMenuOpen(!controlsDrawer?.classList.contains('open'));
+});
+btnImmersiveMenu?.addEventListener('click', () => {
   setMenuOpen(!controlsDrawer?.classList.contains('open'));
 });
 menuBackdrop?.addEventListener('click', () => setMenuOpen(false));
@@ -448,6 +459,33 @@ let paused = false;
 let muted = false;
 let installedMeta = null;
 let importing = false;
+// 'auto' auto-hides the top header bar while playing in mobile landscape; user can toggle 'on'/'off' anytime
+let immersivePref = localStorage.getItem('tmnf_immersive') || 'auto';
+
+function updateImmersiveMode() {
+  const mobileNow = isMobileDevice() || window.innerWidth <= 960;
+  const isLandscape = window.innerWidth > window.innerHeight;
+  let active = false;
+  if (gameStarted && mobileNow) {
+    if (immersivePref === 'on') active = true;
+    else if (immersivePref === 'off') active = false;
+    else active = isLandscape;
+  }
+  document.body.classList.toggle('immersive', active);
+  if (btnImmersive) {
+    btnImmersive.textContent = active ? 'Show Top Bar' : 'Hide Top Bar';
+    btnImmersive.classList.toggle('active', active);
+  }
+  updateFullscreenFit();
+}
+
+btnImmersive?.addEventListener('click', () => {
+  const cur = document.body.classList.contains('immersive');
+  immersivePref = cur ? 'off' : 'on';
+  localStorage.setItem('tmnf_immersive', immersivePref);
+  updateImmersiveMode();
+  setMenuOpen(false);
+});
 
 function updateTouchControlsVisibility() {
   if (!touchControls) return;
@@ -993,6 +1031,7 @@ async function launch() {
               booting = false;
               gameStarted = true;
               overlay.classList.add('hidden');
+              updateImmersiveMode();
               updateTouchControlsVisibility();
             }
           } else if (!bgWarmStarted && runtime.d3d9.frames >= 8) {

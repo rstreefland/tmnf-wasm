@@ -5,7 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="TMNF" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#0f1726" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <title>TrackMania Nations Forever — Browser WASM</title>
   <style>
     :root {
@@ -673,6 +678,58 @@
       }
       .touch-btn { height: 38px; font-size: 11px; }
     }
+
+    /* ---- Mobile Immersive Edge-to-Edge Mode (hides top bar for true iPhone fullscreen) ---- */
+    #btnImmersive { display: none; }
+    @media (max-width: 960px), (pointer: coarse) and (max-height: 540px) {
+      #btnImmersive { display: inline-flex; align-items: center; justify-content: center; }
+    }
+    #btnImmersiveMenu {
+      display: none;
+      position: absolute;
+      top: max(8px, env(safe-area-inset-top, 0px));
+      right: max(10px, env(safe-area-inset-right, 0px));
+      z-index: 46;
+      background: rgba(15, 23, 38, 0.52);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(148, 163, 184, 0.34);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+      opacity: 0.72;
+    }
+    #btnImmersiveMenu.open { opacity: 1; background: rgba(15, 23, 38, 0.92); }
+    body.immersive {
+      --header-h: 0px;
+    }
+    body.immersive header {
+      min-height: 0;
+      height: 0;
+      padding: 0;
+      border-bottom: none;
+      overflow: visible;
+    }
+    body.immersive header .brand-group,
+    body.immersive header .header-mobile-actions {
+      display: none;
+    }
+    body.immersive #btnImmersiveMenu {
+      display: inline-flex;
+    }
+    body.immersive .controls {
+      top: calc(44px + env(safe-area-inset-top, 0px));
+      max-height: calc(100dvh - 44px - env(safe-area-inset-top, 0px));
+    }
+    body.immersive #glCanvas {
+      width: min(100vw, calc(100dvh * var(--aspect, 16 / 9)));
+      max-height: 100dvh;
+      border: none;
+    }
+    body.immersive #glCanvas.fs-fill {
+      width: 100vw;
+      height: 100dvh;
+      max-height: 100dvh;
+      aspect-ratio: auto;
+    }
   </style>
 </head>
 <body>
@@ -778,6 +835,7 @@
         <button id="btnStats" title="Toggle Advanced Stats Overlay">Advanced Stats</button>
         <button id="btnAudio">Sound: On</button>
         <button id="btnFullscreen">Fullscreen</button>
+        <button id="btnImmersive" title="Hide Top Bar for Fullscreen">Hide Top Bar</button>
         <button id="btnPause">Pause</button>
       </div>
     </div>
@@ -786,6 +844,9 @@
 
   <main id="stage">
     <canvas id="glCanvas" width="1512" height="945"></canvas>
+    <button type="button" id="btnImmersiveMenu" class="burger-btn" aria-label="Settings menu" aria-expanded="false" aria-controls="controlsDrawer">
+      <span></span><span></span><span></span>
+    </button>
 
     <div id="statsOverlay" class="hidden" aria-live="off">
       <span>FPS</span><b id="stAdvFps" style="color:var(--lime);">0</b>
