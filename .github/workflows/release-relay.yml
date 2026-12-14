@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/cosmocc
-          curl -fSL https://cosmo.zip/pub/cosmocc/cosmocc.zip -o /tmp/cosmocc.zip
+          curl -fSL https://cosmo.zip/pub/cosmocc/cosmocc-4.0.2.zip -o /tmp/cosmocc.zip
           unzip -q /tmp/cosmocc.zip -d /tmp/cosmocc
           find /tmp/cosmocc -type f \( -path '*/bin/*' -o -path '*/libexec/*' -o -name '*.com' -o -name '*.elf' \) -exec chmod +x {} +
           # Install APE binfmt_misc loader on Linux runner so APE binaries execute natively
