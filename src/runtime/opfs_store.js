@@ -24,7 +24,8 @@ export function isBootFile(relPath, size) {
     low.startsWith('gamedata/menuforever/') ||
     low.startsWith('gamedata/skins/avatars/flags/') ||
     (low.startsWith('gamedata/interface/') && size <= 1500000) ||
-    low.endsWith('.constructioncampaign.gbx')
+    low.endsWith('.constructioncampaign.gbx') ||
+    (low.startsWith('gamedata/tracks/campaigns/') && low.endsWith('.challenge.gbx'))
   );
 }
 
@@ -151,6 +152,29 @@ export async function loadChecksumCacheXml() {
 export async function readGameBinary(relPath) {
   const root = await navigator.storage.getDirectory();
   return readOpfsFile(root, GAME_DIR, relPath);
+}
+
+// Walk tmnf_game/ once on launch and return Map<lowerRelPath, File> of lightweight disk-backed File handles.
+// No file bytes are loaded into RAM; BrowserDiskBackend uses File.slice() + Blob URL sync XHR for instant
+// on-demand random-access reads directly from OPFS (works reliably on every browser without Service Worker sync-XHR limits).
+export async function openAllOpfsGameFiles() {
+  const root = await navigator.storage.getDirectory();
+  const gameRoot = await root.getDirectoryHandle(GAME_DIR, { create: false });
+  const fileMap = new Map();
+  const walk = async (dirHandle, prefix) => {
+    const tasks = [];
+    for await (const [name, handle] of dirHandle.entries()) {
+      const rel = prefix ? `${prefix}/${name}` : name;
+      if (handle.kind === 'directory') {
+        tasks.push(walk(handle, rel));
+      } else {
+        tasks.push(handle.getFile().then((f) => fileMap.set(rel.toLowerCase(), f)));
+      }
+    }
+    await Promise.all(tasks);
+  };
+  await walk(gameRoot, '');
+  return fileMap;
 }
 
 export async function loadAllUserDataFiles() {

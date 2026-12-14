@@ -18,6 +18,7 @@ export class BrowserDiskBackend {
   constructor(manifest, options = {}) {
     // manifest: { dirs: { lowerRelDir: [{ name, isDir, size }] }, files: { lowerRelPath: { path, size } } }
     this.baseUrl = (options.baseUrl || './__opfs__/gamedata/').replace(/\/+$/, '') + '/';
+    this.opfsFiles = options.opfsFiles || null; // Map<lowerRelPath, File> (lazy disk-backed OPFS File handles)
     this.dirs = new Map();
     this.files = new Map();
     this.cache = new Map(); // lowerRelPath -> full Uint8Array
@@ -35,6 +36,24 @@ export class BrowserDiskBackend {
     return this.baseUrl + encodeRelPath(relPath);
   }
 
+  _readBlobSync(blob) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET', url, false);
+      xhr.overrideMimeType('text/plain; charset=x-user-defined');
+      xhr.send(null);
+      if (xhr.status === 200 || xhr.status === 0) {
+        return decodeBinaryXhrText(xhr.responseText);
+      }
+    } catch (e) {
+      console.warn('[BrowserVFS] Sync Blob XHR failed:', e);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    return null;
+  }
+
   async preloadFiles(relPaths, onProgress) {
     let loaded = 0;
     const total = relPaths.length;
@@ -47,10 +66,16 @@ export class BrowserDiskBackend {
         const entry = this.files.get(key);
         if (entry && !this.cache.has(key)) {
           try {
-            const resp = await fetch(this._fileUrl(entry.path));
-            if (resp.ok) {
-              this.cache.set(key, new Uint8Array(await resp.arrayBuffer()));
+            const opfsFile = this.opfsFiles?.get(key);
+            if (opfsFile) {
+              this.cache.set(key, new Uint8Array(await opfsFile.arrayBuffer()));
               this.pages.delete(key);
+            } else {
+              const resp = await fetch(this._fileUrl(entry.path));
+              if (resp.ok) {
+                this.cache.set(key, new Uint8Array(await resp.arrayBuffer()));
+                this.pages.delete(key);
+              }
             }
           } catch {}
         }
@@ -77,6 +102,11 @@ export class BrowserDiskBackend {
   }
 
   _fetchRangeSync(entry, start, endInclusive) {
+    const key = entry.path.toLowerCase();
+    const opfsFile = this.opfsFiles?.get(key);
+    if (opfsFile) {
+      return this._readBlobSync(opfsFile.slice(start, endInclusive + 1));
+    }
     try {
       const xhr = new XMLHttpRequest();
       xhr.open('GET', this._fileUrl(entry.path), false);
@@ -177,6 +207,19 @@ export class BrowserDiskBackend {
     if (this.cache.has(key)) return this.cache.get(key);
     const entry = this.files.get(key);
     if (!entry) return null;
+
+    const opfsFile = this.opfsFiles?.get(key);
+    if (opfsFile) {
+      const out = this._readBlobSync(opfsFile);
+      if (out) {
+        if (out.length < 256 * 1024 * 1024) {
+          this.cache.set(key, out);
+          this.pages.delete(key);
+        }
+        return out;
+      }
+      return null;
+    }
 
     // On-demand synchronous binary XHR fallback (works on localhost for Stadium.pak, tracks, skins)
     try {

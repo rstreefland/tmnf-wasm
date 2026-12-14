@@ -7,6 +7,7 @@ import {
   loadInstalledGameMeta,
   loadChecksumCacheXml,
   readGameBinary,
+  openAllOpfsGameFiles,
   loadAllUserDataFiles,
   saveUserDataFile,
   removeUserDataFile,
@@ -155,28 +156,15 @@ btnPause.addEventListener('click', () => {
   btnPause.textContent = paused ? 'Resume' : 'Pause';
 });
 
-// ---- Service Worker Registration (serves /__opfs__/gamedata/* with HTTP 206 Range support) ----
+// ---- Optional Service Worker Registration (best-effort; primary VFS reads use direct OPFS Blob URLs) ----
 async function ensureServiceWorkerReady() {
-  if (!('serviceWorker' in navigator)) {
-    throw new Error('Service Workers are required (must be served over HTTPS or localhost).');
-  }
-  const swUrl = new URL('./sw.js', window.location.href).href;
-  const reg = await navigator.serviceWorker.register(swUrl);
-  await navigator.serviceWorker.ready;
-  if (!navigator.serviceWorker.controller) {
-    // Wait briefly for clients.claim() on first visit
-    await new Promise((resolve) => {
-      const done = () => {
-        navigator.serviceWorker.removeEventListener('controllerchange', done);
-        resolve();
-      };
-      navigator.serviceWorker.addEventListener('controllerchange', done);
-      setTimeout(done, 1500);
-    });
-  }
-  if (reg.active) {
-    reg.active.postMessage({ type: 'clear-cache' });
-  }
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    const swUrl = new URL('./sw.js', window.location.href).href;
+    const reg = await navigator.serviceWorker.register(swUrl);
+    await navigator.serviceWorker.ready;
+    if (reg.active) reg.active.postMessage({ type: 'clear-cache' });
+  } catch {}
 }
 
 function showInstalledState(meta) {
@@ -334,13 +322,14 @@ async function launch() {
     setProgress(5, 'Loading clean-room x86_core.wasm & guest binaries from OPFS...');
 
     const coreUrl = new URL('./wasm/x86_core.wasm', window.location.href).href;
-    const [coreResp, exeBytes, d3dx9Bytes, mapBytes, checksumXml, savedUserFiles] = await Promise.all([
+    const [coreResp, exeBytes, d3dx9Bytes, mapBytes, checksumXml, savedUserFiles, opfsFiles] = await Promise.all([
       fetch(coreUrl, { cache: 'no-store' }),
       readGameBinary('TmForever.exe'),
       readGameBinary('d3dx9_30.dll'),
       readGameBinary('TmForever.map'),
       loadChecksumCacheXml(),
       loadAllUserDataFiles(),
+      openAllOpfsGameFiles(),
     ]);
     if (!coreResp.ok) throw new Error(`Failed to fetch x86_core.wasm (HTTP ${coreResp.status})`);
     if (!exeBytes) throw new Error('TmForever.exe missing in OPFS. Click Re-import to restore.');
@@ -348,14 +337,22 @@ async function launch() {
     const mapText = mapBytes ? new TextDecoder('latin1').decode(mapBytes) : null;
     appendLog(`[WASM] Loaded clean-room x86_core.wasm (${(coreBytes.byteLength / 1024).toFixed(1)} KB) + user TmForever.exe (${(exeBytes.length / 1048576).toFixed(1)} MB)`);
 
-    const bootFiles = installedMeta.bootFiles || [];
+    // Include all campaign .Challenge.Gbx tracks in boot preload (even for older cached manifests!)
+    const bootSet = new Set((installedMeta.bootFiles || []).map((p) => p.toLowerCase()));
+    const bootFiles = [...(installedMeta.bootFiles || [])];
+    for (const [k, f] of Object.entries(installedMeta.files || {})) {
+      if (k.startsWith('gamedata/tracks/campaigns/') && k.endsWith('.challenge.gbx') && !bootSet.has(k)) {
+        bootSet.add(k);
+        bootFiles.push(f.path);
+      }
+    }
     setProgress(18, `Preloading ${bootFiles.length} core game assets from OPFS...`);
     const gamedataBase = new URL('./__opfs__/gamedata/', window.location.href).href;
-    const disk = new BrowserDiskBackend(installedMeta, { baseUrl: gamedataBase });
+    const disk = new BrowserDiskBackend(installedMeta, { baseUrl: gamedataBase, opfsFiles });
     await disk.preloadFiles(bootFiles, (done, total) => {
       setProgress(18 + (done / Math.max(1, total)) * 47, `Preloading game assets (${done}/${total})...`);
     });
-    appendLog(`[VFS] Preloaded ${bootFiles.length} assets into RAM (remaining files stream via Service Worker from OPFS).`);
+    appendLog(`[VFS] Preloaded ${bootFiles.length} assets into RAM (${opfsFiles.size} OPFS disk handles ready for on-demand streaming).`);
 
     // Silently warm Stadium.pak & core track assets in background
     disk.preloadFiles([
