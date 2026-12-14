@@ -240,7 +240,7 @@
       gap: 12px;
       font-size: 12px;
     }
-    .installed-card.hidden, .dropzone.hidden, .online-panel.hidden { display: none; }
+    .installed-card.hidden, .dropzone.hidden, .online-panel.hidden, .progress-wrap.hidden { display: none; }
     .installed-card b { color: var(--lime); }
     .online-bar {
       display: flex;
@@ -294,6 +294,11 @@
     .relay-msg { font-size: 11.5px; color: var(--muted); }
     .relay-msg.ok { color: var(--lime); }
     .relay-msg.err { color: var(--danger); }
+    .progress-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
     .bar-bg {
       height: 8px;
       background: #080d16;
@@ -307,18 +312,12 @@
       background: linear-gradient(90deg, var(--accent), var(--lime));
       transition: width 0.12s linear;
     }
-    #logBox {
-      height: 96px;
-      overflow-y: auto;
-      background: #060a12;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      color: #94a3b8;
-      white-space: pre-wrap;
+    .error-msg {
+      font-size: 12px;
+      color: var(--danger);
+      line-height: 1.45;
     }
+    .error-msg.hidden { display: none; }
   </style>
 </head>
 <body>
@@ -343,20 +342,20 @@
       </div>
       <div class="field">
         <label for="selQuality">Quality</label>
-        <select id="selQuality" title="Graphics Quality Preset">
-          <option value="pc0">Low (PC0)</option>
-          <option value="pc1">Medium (PC1)</option>
-          <option value="pc2" selected>High (PC2 · 60+ FPS)</option>
-          <option value="pc3">Ultra (PC3 · Bloom)</option>
+        <select id="selQuality" title="Graphics Quality">
+          <option value="pc0">Low</option>
+          <option value="pc1">Medium</option>
+          <option value="pc2" selected>High</option>
+          <option value="pc3">Ultra</option>
         </select>
       </div>
       <div class="field">
         <label for="selAA">Antialiasing</label>
-        <select id="selAA" title="WebGL2 MSAA">
+        <select id="selAA" title="Antialiasing">
           <option value="auto" selected>Auto</option>
           <option value="0">Off</option>
-          <option value="2">2× MSAA</option>
-          <option value="4">4× MSAA</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
         </select>
       </div>
       <button id="btnStats" title="Toggle Advanced Stats Overlay">Advanced Stats</button>
@@ -384,18 +383,17 @@
       <div class="loader-box">
         <div class="loader-title">TrackMania Nations Forever</div>
         <div class="about-copy">
-          Runs the unmodified Windows <code>TmForever.exe</code> directly in your browser using a clean-room x86-32 WebAssembly JIT, Direct3D 9 → WebGL2 renderer, and Web Audio. Your setup file is unpacked locally in your browser and never uploaded.
+          Play TrackMania Nations Forever right in your browser. Select your own game installer once to get started — everything stays on your device and is never uploaded.
           <a href="https://github.com/rstreefland/tmnf-wasm" target="_blank" rel="noopener noreferrer">Learn more on GitHub ↗</a>
         </div>
-        <div class="loader-sub" id="loadStatus">Checking local browser storage (OPFS)...</div>
 
-        <div class="dropzone" id="dropzone">
+        <div class="dropzone hidden" id="dropzone">
           <div style="font-size:13px; color:#cbd5e1; font-weight:600;">
             Drop <code>tmnationsforever_setup.exe</code> here
           </div>
           <div class="dropzone-actions">
-            <button id="btnPickExe" class="primary">Choose Setup .exe</button>
-            <button id="btnPickFolder">Or Select Installed Folder</button>
+            <button id="btnPickExe" class="primary">Choose Setup File</button>
+            <button id="btnPickFolder">Or Choose Game Folder</button>
           </div>
           <input type="file" id="inputExe" accept=".exe" hidden />
           <input type="file" id="inputFolder" webkitdirectory directory multiple hidden />
@@ -403,39 +401,43 @@
 
         <div class="installed-card hidden" id="installedCard">
           <div>
-            <b>Game Ready (Cached Locally)</b>
+            <b>Game Ready</b>
             <div id="installedInfo" style="color:var(--muted); margin-top:2px;"></div>
           </div>
-          <button id="btnReimport" class="ghost">Re-import / Clear</button>
+          <button id="btnReimport" class="ghost">Change / Remove</button>
         </div>
 
         <div class="online-bar">
           <button id="btnSetupOnline" class="secondary">Set up online gameplay</button>
-          <span class="online-status-pill" id="onlineStatusPill">Offline (Solo)</span>
+          <span class="online-status-pill" id="onlineStatusPill">Offline</span>
         </div>
 
         <div class="online-panel hidden" id="onlinePanel">
           <div>
-            Browsers can't open raw TCP/UDP game sockets directly. Download and run the single universal relay binary (works on <b>Windows, macOS &amp; Linux</b>), then paste the <b>Relay URL</b> it prints below:
+            To play online multiplayer, download and run our small helper app (works on <b>Windows, macOS &amp; Linux</b>), then paste the address it shows below:
           </div>
           <div class="online-downloads">
-            <a id="linkRelayDownload" class="dl-btn" href="https://github.com/rstreefland/tmnf-wasm/releases/latest/download/tmnf-relay.com" target="_blank" rel="noopener noreferrer">Download tmnf-relay.com (Windows · macOS · Linux) ↗</a>
-            <a href="https://github.com/rstreefland/tmnf-wasm/releases/latest" target="_blank" rel="noopener noreferrer">Release page ↗</a>
+            <a id="linkRelayDownload" class="dl-btn" href="https://github.com/rstreefland/tmnf-wasm/releases/latest/download/tmnf-relay.com" target="_blank" rel="noopener noreferrer">Download Online Helper ↗</a>
+            <a href="https://github.com/rstreefland/tmnf-wasm/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Release ↗</a>
           </div>
           <div style="font-size:11px; color:var(--muted);">
-            Windows: double-click <code>tmnf-relay.com</code> · macOS / Linux: <code>chmod +x tmnf-relay.com &amp;&amp; ./tmnf-relay.com</code>
+            Windows: double-click <code>tmnf-relay.com</code> · macOS / Linux: run <code>chmod +x tmnf-relay.com &amp;&amp; ./tmnf-relay.com</code> in Terminal
           </div>
           <div class="relay-input-row">
             <input type="text" id="inputRelay" placeholder="http://127.0.0.1:8090" />
             <button id="btnVerifyRelay">Connect</button>
-            <button id="btnClearRelay" class="ghost" title="Switch back to offline solo mode">Offline</button>
+            <button id="btnClearRelay" class="ghost" title="Play offline">Offline</button>
           </div>
           <div class="relay-msg" id="relayMsg"></div>
         </div>
 
-        <div class="bar-bg"><div class="bar-fill" id="loadBar"></div></div>
-        <div id="logBox"></div>
-        <button class="primary" id="btnStart" disabled>Launch TrackMania</button>
+        <div class="progress-wrap hidden" id="progressWrap">
+          <div class="loader-sub" id="loadStatus">Checking saved game files...</div>
+          <div class="bar-bg"><div class="bar-fill" id="loadBar"></div></div>
+        </div>
+        <div class="error-msg hidden" id="errorMsg"></div>
+
+        <button class="primary" id="btnStart" disabled>Play TrackMania</button>
       </div>
     </div>
   </main>

@@ -19,7 +19,8 @@ const canvas = document.getElementById('glCanvas');
 const overlay = document.getElementById('overlay');
 const loadStatus = document.getElementById('loadStatus');
 const loadBar = document.getElementById('loadBar');
-const logBox = document.getElementById('logBox');
+const progressWrap = document.getElementById('progressWrap');
+const errorMsg = document.getElementById('errorMsg');
 const btnStart = document.getElementById('btnStart');
 const btnStats = document.getElementById('btnStats');
 const statsOverlay = document.getElementById('statsOverlay');
@@ -77,10 +78,10 @@ function updateOnlineStatusUI(urlStr, verified = false) {
   if (!onlineStatusPill) return;
   const clean = (urlStr || '').trim();
   if (clean) {
-    onlineStatusPill.textContent = verified ? `Online Ready (${clean})` : `Online Relay (${clean})`;
+    onlineStatusPill.textContent = verified ? 'Online Ready' : 'Online (Saved)';
     onlineStatusPill.classList.add('connected');
   } else {
-    onlineStatusPill.textContent = 'Offline (Solo)';
+    onlineStatusPill.textContent = 'Offline';
     onlineStatusPill.classList.remove('connected');
   }
 }
@@ -97,35 +98,35 @@ async function verifyAndSaveRelay() {
   if (!raw) {
     localStorage.removeItem('tmnf_relay');
     updateOnlineStatusUI('', false);
-    if (relayMsg) { relayMsg.textContent = 'Switched to Offline (Solo) mode.'; relayMsg.className = 'relay-msg'; }
+    if (relayMsg) { relayMsg.textContent = 'Switched to offline play.'; relayMsg.className = 'relay-msg'; }
     return;
   }
   let parsed;
   try {
     parsed = new URL(raw);
   } catch {
-    if (relayMsg) { relayMsg.textContent = 'Invalid URL. Paste the URL printed by the relay (e.g. http://127.0.0.1:8090).'; relayMsg.className = 'relay-msg err'; }
+    if (relayMsg) { relayMsg.textContent = 'Please paste the address shown by the helper (e.g. http://127.0.0.1:8090).'; relayMsg.className = 'relay-msg err'; }
     return;
   }
   const clean = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`;
   if (inputRelay) inputRelay.value = clean;
-  if (relayMsg) { relayMsg.textContent = `Checking ${clean}/health...`; relayMsg.className = 'relay-msg'; }
+  if (relayMsg) { relayMsg.textContent = 'Connecting...'; relayMsg.className = 'relay-msg'; }
   try {
     const resp = await fetch(`${clean}/health`, { cache: 'no-store' });
     const data = await resp.json();
     if (resp.ok && data && data.ok) {
       localStorage.setItem('tmnf_relay', clean);
       updateOnlineStatusUI(clean, true);
-      if (relayMsg) { relayMsg.textContent = `Connected to relay (${clean}). Online gameplay is ready!`; relayMsg.className = 'relay-msg ok'; }
+      if (relayMsg) { relayMsg.textContent = 'Connected! Online multiplayer is ready.'; relayMsg.className = 'relay-msg ok'; }
       appendLog(`[Net] Verified online relay at ${clean}`);
       return;
     }
     throw new Error(`HTTP ${resp.status}`);
-  } catch (err) {
+  } catch {
     localStorage.setItem('tmnf_relay', clean);
     updateOnlineStatusUI(clean, false);
     if (relayMsg) {
-      relayMsg.textContent = `Saved URL, but could not reach ${clean}/health (${err?.message || 'network error'}). Make sure the relay executable is running.`;
+      relayMsg.textContent = `Couldn't reach the helper at ${clean}. Make sure it's running and try again.`;
       relayMsg.className = 'relay-msg err';
     }
   }
@@ -139,7 +140,7 @@ btnClearRelay?.addEventListener('click', () => {
   if (inputRelay) inputRelay.value = '';
   localStorage.removeItem('tmnf_relay');
   updateOnlineStatusUI('', false);
-  if (relayMsg) { relayMsg.textContent = 'Offline (Solo) mode selected.'; relayMsg.className = 'relay-msg'; }
+  if (relayMsg) { relayMsg.textContent = 'Switched to offline play.'; relayMsg.className = 'relay-msg'; }
 });
 
 function getSelectedConfig() {
@@ -189,13 +190,24 @@ let installedMeta = null;
 let importing = false;
 
 function appendLog(msg) {
-  logBox.textContent += msg + '\n';
-  logBox.scrollTop = logBox.scrollHeight;
+  console.log(msg);
 }
 
-function setProgress(pct, text) {
+function showError(msg) {
+  if (!errorMsg) return;
+  if (msg) {
+    errorMsg.textContent = msg;
+    errorMsg.classList.remove('hidden');
+  } else {
+    errorMsg.textContent = '';
+    errorMsg.classList.add('hidden');
+  }
+}
+
+function setProgress(pct, text, visible = true) {
+  if (progressWrap) progressWrap.classList.toggle('hidden', !visible);
   loadBar.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-  if (text) loadStatus.textContent = text;
+  if (text && loadStatus) loadStatus.textContent = text;
 }
 
 btnStats?.addEventListener('click', () => {
@@ -235,12 +247,13 @@ async function ensureServiceWorkerReady() {
 function showInstalledState(meta) {
   installedMeta = meta;
   const mb = ((meta.totalBytes || 0) / 1048576).toFixed(0);
-  installedInfo.textContent = `${meta.fileCount} files (${mb} MB) · Source: ${meta.sourceName || 'Local'}`;
+  installedInfo.textContent = `Saved on this device · ${mb} MB`;
   dropzone.classList.add('hidden');
   installedCard.classList.remove('hidden');
   btnStart.disabled = false;
-  btnStart.textContent = 'Launch TrackMania in WebAssembly';
-  setProgress(100, 'Game assets cached locally in OPFS. Ready to launch!');
+  btnStart.textContent = 'Play TrackMania';
+  showError('');
+  setProgress(0, '', false);
 }
 
 function showImportState() {
@@ -248,7 +261,8 @@ function showImportState() {
   dropzone.classList.remove('hidden');
   installedCard.classList.add('hidden');
   btnStart.disabled = true;
-  setProgress(0, 'Provide your own tmnationsforever_setup.exe (or installed folder) to begin.');
+  btnStart.textContent = 'Play TrackMania';
+  setProgress(0, '', false);
 }
 
 async function runImportWorker(payload) {
@@ -257,7 +271,8 @@ async function runImportWorker(payload) {
   btnStart.disabled = true;
   btnPickExe.disabled = true;
   btnPickFolder.disabled = true;
-  setProgress(1, 'Starting client-side extraction worker...');
+  showError('');
+  setProgress(2, 'Preparing game files...', true);
   appendLog(`[Import] Starting ${payload.type === 'import-exe' ? payload.file.name : 'folder import'}...`);
 
   const workerUrl = new URL('./src/runtime/import_worker.js', window.location.href);
@@ -267,13 +282,13 @@ async function runImportWorker(payload) {
     worker.onmessage = (ev) => {
       const m = ev.data || {};
       if (m.type === 'progress') {
-        setProgress(m.pct, m.text);
+        setProgress(m.pct, m.text, true);
       } else if (m.type === 'done') {
         worker.terminate();
         importing = false;
         btnPickExe.disabled = false;
         btnPickFolder.disabled = false;
-        appendLog(`[Import] Extracted ${m.meta.fileCount} files (${(m.meta.totalBytes / 1048576).toFixed(0)} MB) into OPFS in ${m.secs}s!`);
+        appendLog(`[Import] Extracted ${m.meta.fileCount} files (${(m.meta.totalBytes / 1048576).toFixed(0)} MB) in ${m.secs}s!`);
         if (navigator.serviceWorker?.controller) {
           navigator.serviceWorker.controller.postMessage({ type: 'clear-cache' });
         }
@@ -285,7 +300,8 @@ async function runImportWorker(payload) {
         btnPickExe.disabled = false;
         btnPickFolder.disabled = false;
         appendLog(`[Import ERROR] ${m.message}`);
-        setProgress(0, 'Import failed: ' + m.message);
+        setProgress(0, '', false);
+        showError('Could not import game files: ' + m.message);
         resolve(false);
       }
     };
@@ -294,9 +310,10 @@ async function runImportWorker(payload) {
       importing = false;
       btnPickExe.disabled = false;
       btnPickFolder.disabled = false;
-      const msg = err?.message || 'Worker crashed';
+      const msg = err?.message || 'Unexpected error';
       appendLog(`[Import ERROR] ${msg}`);
-      setProgress(0, 'Import failed: ' + msg);
+      setProgress(0, '', false);
+      showError('Could not import game files: ' + msg);
       resolve(false);
     };
     worker.postMessage(payload);
@@ -348,29 +365,28 @@ btnReimport.addEventListener('click', async () => {
 async function initApp() {
   try {
     if (!navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
-      setProgress(0, 'This browser does not support OPFS (Origin Private File System). Please use Chrome, Edge, Firefox, or Safari 16.4+.');
+      showError('Your browser does not support local file storage. Please use a recent version of Chrome, Edge, Firefox, or Safari.');
       return;
     }
     await ensureServiceWorkerReady();
     const meta = await loadInstalledGameMeta();
     if (meta) {
       showInstalledState(meta);
-      appendLog(`[OPFS] Found cached installation (${meta.fileCount} files, ${(meta.totalBytes / 1048576).toFixed(0)} MB).`);
     } else {
       showImportState();
-      appendLog('[OPFS] No game files cached yet. Drop tmnationsforever_setup.exe to install locally.');
     }
   } catch (err) {
     appendLog('[Init ERROR] ' + (err?.message || err));
-    setProgress(0, 'Initialization error: ' + (err?.message || err));
+    showError('Could not check saved game files: ' + (err?.message || err));
   }
 }
 
 async function launch() {
   if (!installedMeta || importing) return;
   btnStart.disabled = true;
-  btnStart.textContent = 'Booting...';
+  btnStart.textContent = 'Starting...';
   btnReimport.disabled = true;
+  showError('');
 
   // Unlock WebAudio inside user click gesture
   let preAudioCtx = null;
@@ -384,7 +400,7 @@ async function launch() {
 
   try {
     await ensureServiceWorkerReady();
-    setProgress(5, 'Loading clean-room x86_core.wasm & guest binaries from OPFS...');
+    setProgress(8, 'Loading game files...', true);
 
     const coreUrl = new URL('./wasm/x86_core.wasm', window.location.href).href;
     const [coreResp, exeBytes, d3dx9Bytes, mapBytes, checksumXml, savedUserFiles, opfsFiles] = await Promise.all([
@@ -396,8 +412,8 @@ async function launch() {
       loadAllUserDataFiles(),
       openAllOpfsGameFiles(),
     ]);
-    if (!coreResp.ok) throw new Error(`Failed to fetch x86_core.wasm (HTTP ${coreResp.status})`);
-    if (!exeBytes) throw new Error('TmForever.exe missing in OPFS. Click Re-import to restore.');
+    if (!coreResp.ok) throw new Error(`Failed to load runtime (HTTP ${coreResp.status})`);
+    if (!exeBytes) throw new Error('Saved game files appear incomplete. Click "Change / Remove" to re-import.');
     const coreBytes = await coreResp.arrayBuffer();
     const mapText = mapBytes ? new TextDecoder('latin1').decode(mapBytes) : null;
     appendLog(`[WASM] Loaded clean-room x86_core.wasm (${(coreBytes.byteLength / 1024).toFixed(1)} KB) + user TmForever.exe (${(exeBytes.length / 1048576).toFixed(1)} MB)`);
@@ -411,11 +427,12 @@ async function launch() {
         bootFiles.push(f.path);
       }
     }
-    setProgress(18, `Preloading ${bootFiles.length} core game assets from OPFS...`);
+    setProgress(18, 'Preparing tracks & assets...', true);
     const gamedataBase = new URL('./__opfs__/gamedata/', window.location.href).href;
     const disk = new BrowserDiskBackend(installedMeta, { baseUrl: gamedataBase, opfsFiles });
     await disk.preloadFiles(bootFiles, (done, total) => {
-      setProgress(18 + (done / Math.max(1, total)) * 47, `Preloading game assets (${done}/${total})...`);
+      const pct = Math.round((done / Math.max(1, total)) * 100);
+      setProgress(18 + (done / Math.max(1, total)) * 47, `Preparing game files (${pct}%)...`, true);
     });
     appendLog(`[VFS] Preloaded ${bootFiles.length} assets into RAM (${opfsFiles.size} OPFS disk handles ready for on-demand streaming).`);
 
@@ -434,7 +451,7 @@ async function launch() {
 
     const cfg = getSelectedConfig();
     applyCanvasSize(cfg.width, cfg.height);
-    setProgress(70, `Initializing WebAssembly + Direct3D 9 (${cfg.width}×${cfg.height} ${cfg.quality.toUpperCase()})...`);
+    setProgress(70, 'Starting TrackMania...', true);
 
     const vfs = new VirtualFS(disk);
     if (checksumXml) {
@@ -494,7 +511,7 @@ async function launch() {
     runtime.openal.unlock(preAudioCtx);
     attachInputBridge(canvas, runtime);
 
-    setProgress(80, 'Executing TmForever.exe startup & shader compilation in WASM...');
+    setProgress(80, 'Starting TrackMania...', true);
     let lastTs = performance.now();
     let lastRafNow = lastTs;
     let vsyncMs = 16.67;
@@ -531,7 +548,7 @@ async function launch() {
 
           if (booting) {
             const prog = Math.min(99, 80 + (runtime.mem.insnCount / 1450000000) * 19);
-            setProgress(prog, `Booting TmForever.exe in WASM (${(runtime.mem.insnCount / 1e6).toFixed(0)}M insns, ${runtime.d3d9.shadersCreated.vs} VS / ${runtime.d3d9.shadersCreated.ps} PS)...`);
+            setProgress(prog, 'Almost ready...', true);
             if (runtime.d3d9.frames >= 2) {
               booting = false;
               overlay.classList.add('hidden');
@@ -574,11 +591,11 @@ async function launch() {
     requestAnimationFrame(tick);
   } catch (err) {
     console.error(err);
-    appendLog('[FATAL] ' + (err?.stack || err));
-    loadStatus.textContent = 'Boot failed: ' + err.message;
+    setProgress(0, '', false);
+    showError('Could not start game: ' + err.message);
     btnStart.disabled = false;
     btnReimport.disabled = false;
-    btnStart.textContent = 'Retry';
+    btnStart.textContent = 'Try Again';
   }
 }
 

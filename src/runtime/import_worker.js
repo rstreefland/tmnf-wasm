@@ -28,7 +28,7 @@ self.onmessage = async (ev) => {
 };
 
 async function handleImportExe(file, lzmaWasmUrl) {
-  self.postMessage({ type: 'progress', pct: 2, text: 'Loading WASM LZMA1 decompressor & scanning installer...' });
+  self.postMessage({ type: 'progress', pct: 2, text: 'Reading installer...' });
   const lzmaResp = await fetch(lzmaWasmUrl);
   if (!lzmaResp.ok) throw new Error(`Failed to fetch lzma_dec.wasm (HTTP ${lzmaResp.status})`);
   const lzmaBytes = await lzmaResp.arrayBuffer();
@@ -45,7 +45,7 @@ async function handleImportExe(file, lzmaWasmUrl) {
   self.postMessage({
     type: 'progress',
     pct: 6,
-    text: `Found ${installer.versionStr} (${installer.files.length} files). Clearing previous cache...`,
+    text: 'Preparing to unpack game files...',
   });
 
   const root = await navigator.storage.getDirectory();
@@ -101,17 +101,17 @@ async function handleImportExe(file, lzmaWasmUrl) {
       if (now - lastReport > 120 || done === total) {
         lastReport = now;
         const pct = 8 + (done / Math.max(1, total)) * 88;
-        const mb = (totalBytes / 1048576).toFixed(0);
+        const pctWhole = Math.round((done / Math.max(1, total)) * 100);
         self.postMessage({
           type: 'progress',
           pct,
-          text: `Extracting ${done}/${total} (${mb} MB): ${relPath}`,
+          text: `Unpacking game files (${pctWhole}%)...`,
         });
       }
     }
   );
 
-  self.postMessage({ type: 'progress', pct: 97, text: 'Writing VFS manifest & skins checksum cache...' });
+  self.postMessage({ type: 'progress', pct: 97, text: 'Finishing setup...' });
   const manifest = buildManifestFromFileList(installedList);
   const meta = {
     version: 1,
@@ -226,10 +226,11 @@ async function handleImportFolder(files) {
     const now = performance.now();
     if (now - lastReport > 120 || i + 1 === entries.length) {
       lastReport = now;
+      const pctWhole = Math.round(((i + 1) / Math.max(1, entries.length)) * 100);
       self.postMessage({
         type: 'progress',
         pct: 5 + ((i + 1) / Math.max(1, entries.length)) * 90,
-        text: `Importing ${i + 1}/${entries.length}: ${relPath}`,
+        text: `Copying game files (${pctWhole}%)...`,
       });
     }
   }
