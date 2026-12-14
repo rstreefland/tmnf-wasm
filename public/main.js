@@ -28,6 +28,15 @@ const btnAudio = document.getElementById('btnAudio');
 const btnFullscreen = document.getElementById('btnFullscreen');
 const btnPause = document.getElementById('btnPause');
 const selRes = document.getElementById('selRes');
+const optAutoRes = document.getElementById('optAutoRes');
+const optCustomGroup = document.getElementById('optCustomGroup');
+const optCustomAction = document.getElementById('optCustomAction');
+const customResPopover = document.getElementById('customResPopover');
+const inputCustomW = document.getElementById('inputCustomW');
+const inputCustomH = document.getElementById('inputCustomH');
+const customResErr = document.getElementById('customResErr');
+const btnApplyCustomRes = document.getElementById('btnApplyCustomRes');
+const btnCancelCustomRes = document.getElementById('btnCancelCustomRes');
 const selQuality = document.getElementById('selQuality');
 const selAA = document.getElementById('selAA');
 
@@ -59,12 +68,74 @@ const stTex = document.getElementById('stTex');
 const stInsn = document.getElementById('stInsn');
 
 const params = new URLSearchParams(window.location.search);
-const savedRes = params.get('res') || localStorage.getItem('tmnf_res') || '1512x945';
+const savedRes = (params.get('res') || localStorage.getItem('tmnf_res') || 'auto').trim().toLowerCase();
 const savedQuality = params.get('quality') || localStorage.getItem('tmnf_quality') || 'pc2';
 const savedAA = params.get('aa') || localStorage.getItem('tmnf_aa') || 'auto';
 const savedRelay = (params.get('relay') ?? localStorage.getItem('tmnf_relay') ?? '').trim();
 
-if (selRes && Array.from(selRes.options).some((o) => o.value === savedRes)) selRes.value = savedRes;
+function getAutoScreenResolution() {
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  let w = Math.round((window.screen?.width || window.innerWidth || 1920) * dpr);
+  let h = Math.round((window.screen?.height || window.innerHeight || 1080) * dpr);
+  if (w < 320 || h < 240) { w = 1920; h = 1080; }
+  // Cap at 4K max dimension while preserving exact screen aspect ratio
+  const maxDim = Math.max(w, h);
+  if (maxDim > 3840) {
+    const scale = 3840 / maxDim;
+    w = Math.round(w * scale);
+    h = Math.round(h * scale);
+  }
+  w = Math.max(320, Math.round(w / 2) * 2);
+  h = Math.max(240, Math.round(h / 2) * 2);
+  return { width: w, height: h };
+}
+
+function updateAutoResLabel() {
+  if (!optAutoRes) return;
+  const auto = getAutoScreenResolution();
+  optAutoRes.textContent = `Auto (${auto.width}×${auto.height})`;
+}
+
+function parseWxH(str) {
+  const m = String(str || '').trim().match(/^(\d{3,4})\s*[x×]\s*(\d{3,4})$/i);
+  if (!m) return null;
+  const width = parseInt(m[1], 10);
+  const height = parseInt(m[2], 10);
+  if (width < 320 || width > 7680 || height < 240 || height > 4320) return null;
+  return { width, height };
+}
+
+function ensureCustomOption(w, h) {
+  if (!optCustomGroup || !optCustomAction) return null;
+  const val = `${w}x${h}`;
+  let opt = document.getElementById('optCustomActive');
+  if (!opt) {
+    opt = document.createElement('option');
+    opt.id = 'optCustomActive';
+    optCustomGroup.insertBefore(opt, optCustomAction);
+  }
+  opt.value = val;
+  opt.textContent = `Custom (${w}×${h})`;
+  return opt;
+}
+
+updateAutoResLabel();
+if (selRes) {
+  if (savedRes === 'auto') {
+    selRes.value = 'auto';
+  } else if (Array.from(selRes.options).some((o) => o.value === savedRes && o.value !== 'custom')) {
+    selRes.value = savedRes;
+  } else {
+    const parsed = parseWxH(savedRes);
+    if (parsed) {
+      ensureCustomOption(parsed.width, parsed.height);
+      selRes.value = `${parsed.width}x${parsed.height}`;
+    } else {
+      selRes.value = 'auto';
+    }
+  }
+}
+let lastConfirmedRes = selRes?.value || 'auto';
 if (selQuality && Array.from(selQuality.options).some((o) => o.value === savedQuality)) selQuality.value = savedQuality;
 if (selAA && Array.from(selAA.options).some((o) => o.value === savedAA)) selAA.value = savedAA;
 if (inputRelay) inputRelay.value = savedRelay;
@@ -144,10 +215,18 @@ btnClearRelay?.addEventListener('click', () => {
 });
 
 function getSelectedConfig() {
-  const resVal = selRes?.value || '1512x945';
-  const [wStr, hStr] = resVal.split('x');
-  const width = Math.max(640, parseInt(wStr, 10) || 1512);
-  const height = Math.max(480, parseInt(hStr, 10) || 945);
+  const rawVal = selRes?.value || 'auto';
+  const resVal = rawVal === 'custom' ? lastConfirmedRes : rawVal;
+  let width, height;
+  if (resVal === 'auto') {
+    const auto = getAutoScreenResolution();
+    width = auto.width;
+    height = auto.height;
+  } else {
+    const parsed = parseWxH(resVal) || getAutoScreenResolution();
+    width = parsed.width;
+    height = parsed.height;
+  }
   const quality = selQuality?.value || 'pc2';
   const aa = selAA?.value || 'auto';
   const relayUrl = (inputRelay?.value || '').trim().replace(/\/+$/, '');
@@ -164,23 +243,98 @@ function applyCanvasSize(w, h) {
   applyCanvasSize(cfg.width, cfg.height);
 }
 
-for (const el of [selRes, selQuality, selAA]) {
-  el?.addEventListener('change', () => {
-    const cfg = getSelectedConfig();
-    localStorage.setItem('tmnf_res', cfg.resVal);
-    localStorage.setItem('tmnf_quality', cfg.quality);
-    localStorage.setItem('tmnf_aa', cfg.aa);
-    applyCanvasSize(cfg.width, cfg.height);
-    if (runtime) {
-      const url = new URL(window.location.href);
-      url.searchParams.set('res', cfg.resVal);
-      url.searchParams.set('quality', cfg.quality);
-      url.searchParams.set('aa', cfg.aa);
-      if (cfg.relayUrl) url.searchParams.set('relay', cfg.relayUrl);
-      else url.searchParams.delete('relay');
-      window.location.href = url.toString();
-    }
+function commitSettingsChange() {
+  const cfg = getSelectedConfig();
+  lastConfirmedRes = cfg.resVal;
+  localStorage.setItem('tmnf_res', cfg.resVal);
+  localStorage.setItem('tmnf_quality', cfg.quality);
+  localStorage.setItem('tmnf_aa', cfg.aa);
+  applyCanvasSize(cfg.width, cfg.height);
+  if (runtime) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('res', cfg.resVal);
+    url.searchParams.set('quality', cfg.quality);
+    url.searchParams.set('aa', cfg.aa);
+    if (cfg.relayUrl) url.searchParams.set('relay', cfg.relayUrl);
+    else url.searchParams.delete('relay');
+    window.location.href = url.toString();
+  }
+}
+
+function openCustomResPopover() {
+  if (!customResPopover) return;
+  const cfg = getSelectedConfig();
+  if (inputCustomW) inputCustomW.value = String(cfg.width);
+  if (inputCustomH) inputCustomH.value = String(cfg.height);
+  if (customResErr) customResErr.textContent = '';
+  customResPopover.classList.remove('hidden');
+  inputCustomW?.focus();
+  inputCustomW?.select();
+}
+
+function closeCustomResPopover(restoreSelection = true) {
+  if (!customResPopover || customResPopover.classList.contains('hidden')) return;
+  customResPopover.classList.add('hidden');
+  if (restoreSelection && selRes && selRes.value === 'custom') {
+    selRes.value = lastConfirmedRes;
+  }
+}
+
+function applyCustomResolution() {
+  const w = parseInt(inputCustomW?.value || '', 10);
+  const h = parseInt(inputCustomH?.value || '', 10);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 320 || w > 7680 || h < 240 || h > 4320) {
+    if (customResErr) customResErr.textContent = 'Enter a width (320–7680) and height (240–4320).';
+    return;
+  }
+  const val = `${w}x${h}`;
+  // If it matches an existing preset option, select that preset; otherwise use Custom (WxH)
+  const existingPreset = selRes && Array.from(selRes.options).find(
+    (o) => o.value === val && o.id !== 'optCustomActive' && o.value !== 'custom'
+  );
+  if (existingPreset) {
+    selRes.value = val;
+  } else {
+    ensureCustomOption(w, h);
+    if (selRes) selRes.value = val;
+  }
+  closeCustomResPopover(false);
+  commitSettingsChange();
+}
+
+selRes?.addEventListener('change', () => {
+  if (selRes.value === 'custom') {
+    openCustomResPopover();
+    return;
+  }
+  closeCustomResPopover(false);
+  commitSettingsChange();
+});
+
+btnApplyCustomRes?.addEventListener('click', applyCustomResolution);
+btnCancelCustomRes?.addEventListener('click', () => closeCustomResPopover(true));
+for (const inp of [inputCustomW, inputCustomH]) {
+  inp?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); applyCustomResolution(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeCustomResPopover(true); }
   });
+}
+document.addEventListener('mousedown', (e) => {
+  if (!customResPopover || customResPopover.classList.contains('hidden')) return;
+  const field = document.getElementById('resField');
+  if (field && !field.contains(e.target)) closeCustomResPopover(true);
+});
+
+window.addEventListener('resize', () => {
+  updateAutoResLabel();
+  if (!runtime && selRes?.value === 'auto') {
+    const auto = getAutoScreenResolution();
+    applyCanvasSize(auto.width, auto.height);
+  }
+});
+
+for (const el of [selQuality, selAA]) {
+  el?.addEventListener('change', commitSettingsChange);
 }
 
 let runtime = null;

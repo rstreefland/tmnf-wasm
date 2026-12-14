@@ -65,6 +65,7 @@
       flex-wrap: nowrap;
     }
     .field {
+      position: relative;
       display: flex;
       flex-direction: column;
       gap: 2px;
@@ -78,7 +79,7 @@
       line-height: 1;
       padding-left: 2px;
     }
-    button, select, input[type="text"] {
+    button, select, input[type="text"], input[type="number"] {
       background: #1a2740;
       color: var(--text);
       border: 1px solid #2b3f63;
@@ -87,6 +88,57 @@
       font-size: 12px;
       height: 28px;
     }
+    .custom-res-popover {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      z-index: 30;
+      background: var(--panel);
+      border: 1px solid #334e7a;
+      border-radius: 8px;
+      padding: 10px 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 230px;
+    }
+    .custom-res-popover.hidden { display: none; }
+    .custom-res-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #cbd5e1;
+    }
+    .custom-res-inputs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .custom-res-inputs input {
+      width: 84px;
+      text-align: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .custom-res-inputs span {
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .custom-res-actions {
+      display: flex;
+      gap: 6px;
+      justify-content: flex-end;
+    }
+    .custom-res-actions button,
+    .custom-res-actions button.primary {
+      height: 28px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+    .custom-res-err {
+      font-size: 11px;
+      color: var(--danger);
+    }
+    .custom-res-err:empty { display: none; }
     button, select { cursor: pointer; transition: background 0.15s, border-color 0.15s; }
     button:hover, select:hover { background: #243656; }
     button:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -327,18 +379,53 @@
       <div class="fps-pill">FPS: <b id="stFps">0</b></div>
     </div>
     <div class="controls">
-      <div class="field">
+      <div class="field" id="resField">
         <label for="selRes">Resolution</label>
         <select id="selRes" title="Render Resolution">
-          <option value="1512x945" selected>1512×945 (16:10)</option>
-          <option value="1800x1125">1800×1125 (Hi-Res)</option>
-          <option value="1440x900">1440×900 (16:10)</option>
-          <option value="1280x800">1280×800 (16:10)</option>
-          <option value="1280x720">1280×720 HD (16:9)</option>
-          <option value="1600x900">1600×900 HD+ (16:9)</option>
-          <option value="1920x1080">1920×1080 FHD</option>
-          <option value="800x600">800×600 (4:3)</option>
+          <option value="auto" id="optAutoRes" selected>Auto (Full Screen)</option>
+          <optgroup label="4K &amp; Ultrawide">
+            <option value="3840x2160">3840×2160 (4K UHD · 16:9)</option>
+            <option value="3440x1440">3440×1440 (UWQHD · 21:9)</option>
+            <option value="2560x1600">2560×1600 (WQXGA · 16:10)</option>
+            <option value="2560x1440">2560×1440 (1440p QHD · 16:9)</option>
+            <option value="2560x1080">2560×1080 (Ultrawide · 21:9)</option>
+          </optgroup>
+          <optgroup label="HD &amp; Laptop">
+            <option value="1920x1200">1920×1200 (WUXGA · 16:10)</option>
+            <option value="1920x1080">1920×1080 (1080p Full HD · 16:9)</option>
+            <option value="1680x1050">1680×1050 (WSXGA+ · 16:10)</option>
+            <option value="1600x900">1600×900 (HD+ · 16:9)</option>
+            <option value="1512x945">1512×945 (16:10)</option>
+            <option value="1440x900">1440×900 (WXGA+ · 16:10)</option>
+            <option value="1366x768">1366×768 (16:9)</option>
+            <option value="1280x800">1280×800 (WXGA · 16:10)</option>
+            <option value="1280x720">1280×720 (720p HD · 16:9)</option>
+          </optgroup>
+          <optgroup label="Classic (4:3 / 5:4)">
+            <option value="1600x1200">1600×1200 (UXGA · 4:3)</option>
+            <option value="1280x1024">1280×1024 (SXGA · 5:4)</option>
+            <option value="1280x960">1280×960 (4:3)</option>
+            <option value="1024x768">1024×768 (XGA · 4:3)</option>
+            <option value="800x600">800×600 (SVGA · 4:3)</option>
+            <option value="640x480">640×480 (VGA · 4:3)</option>
+          </optgroup>
+          <optgroup label="Custom" id="optCustomGroup">
+            <option value="custom" id="optCustomAction">Custom...</option>
+          </optgroup>
         </select>
+        <div class="custom-res-popover hidden" id="customResPopover" role="dialog" aria-label="Custom Resolution">
+          <div class="custom-res-title">Custom Resolution</div>
+          <div class="custom-res-inputs">
+            <input type="number" id="inputCustomW" min="320" max="7680" step="2" placeholder="Width" aria-label="Width" />
+            <span>×</span>
+            <input type="number" id="inputCustomH" min="240" max="4320" step="2" placeholder="Height" aria-label="Height" />
+          </div>
+          <div class="custom-res-err" id="customResErr"></div>
+          <div class="custom-res-actions">
+            <button type="button" id="btnCancelCustomRes" class="ghost">Cancel</button>
+            <button type="button" id="btnApplyCustomRes" class="primary">Apply</button>
+          </div>
+        </div>
       </div>
       <div class="field">
         <label for="selQuality">Quality</label>
