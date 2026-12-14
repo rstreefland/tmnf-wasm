@@ -27,7 +27,7 @@ jobs:
           mkdir -p /tmp/cosmocc
           curl -fSL https://cosmo.zip/pub/cosmocc/cosmocc.zip -o /tmp/cosmocc.zip
           unzip -q /tmp/cosmocc.zip -d /tmp/cosmocc
-          chmod +x /tmp/cosmocc/bin/* || true
+          find /tmp/cosmocc -type f \( -path '*/bin/*' -o -path '*/libexec/*' \) -exec chmod +x {} +
           # Install APE binfmt_misc loader on Linux runner so APE binaries execute natively
           if [ -f /tmp/cosmocc/bin/ape-x86_64.elf ]; then
             sudo cp /tmp/cosmocc/bin/ape-x86_64.elf /usr/bin/ape
@@ -39,6 +39,10 @@ jobs:
           fi
           echo "/tmp/cosmocc/bin" >> "$GITHUB_PATH"
           /tmp/cosmocc/bin/cosmocc --version
+          # Smoke test dual-arch compilation
+          printf 'int main(void){return 0;}\n' > /tmp/cosmo_smoke.c
+          /tmp/cosmocc/bin/cosmocc /tmp/cosmo_smoke.c -o /tmp/cosmo_smoke.com
+          /tmp/cosmo_smoke.com
 
       - name: Build mbedTLS 2.28.9 (TLS 1.0..1.2) + tmnf-relay.com (Fat x86_64 + arm64 APE)
         run: |
@@ -66,21 +70,20 @@ jobs:
           #endif
           EOF
 
-          # Compile mbedTLS library with cosmocc (produces dual-arch .o + .aarch64/.o automatically)
-          mkdir -p /tmp/mbed-build dist-relay
+          # Compile mbedTLS library with cosmocc in parallel (produces dual-arch .o + .aarch64/.o automatically)
+          mkdir -p /tmp/mbed-build/.aarch64 dist-relay
           cd "$MBED/library"
-          OBJS=""
-          for src in *.c; do
+          printf '%s\n' *.c | xargs -P "$(nproc)" -I{} bash -euo pipefail -c '
+            src="$1"
             obj="/tmp/mbed-build/${src%.c}.o"
-            cosmocc -O2 -I"$MBED/include" -Wno-unused-function -Wno-deprecated-declarations -c "$src" -o "$obj"
-            OBJS="$OBJS $obj"
-          done
+            cosmocc -O2 -I"'"$MBED"'/include" -Wno-unused-function -Wno-deprecated-declarations -c "$src" -o "$obj"
+          ' _ {}
           cd "$GITHUB_WORKSPACE"
 
           # Link ONE single universal Actually Portable Executable (runs on Windows, macOS arm64/x64, Linux arm64/x64, BSD)
           cosmocc -O2 -Wall -Wextra -Wno-unused-parameter \
             -I"$MBED/include" \
-            src/relay/tmnf_relay.c $OBJS \
+            src/relay/tmnf_relay.c /tmp/mbed-build/*.o \
             -o dist-relay/tmnf-relay.com
 
           chmod +x dist-relay/tmnf-relay.com
