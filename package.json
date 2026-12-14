@@ -12,6 +12,7 @@
     "build": "npm run build:wasm && npm run build:pages",
     "preview": "node scripts/dev_static.mjs",
     "relay": "node relay.mjs",
+    "build:relay": "node scripts/build_relay_exe.mjs",
     "test": "node tests/run_tests.mjs"
   }
 }

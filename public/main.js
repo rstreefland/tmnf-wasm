@@ -29,7 +29,6 @@ const btnPause = document.getElementById('btnPause');
 const selRes = document.getElementById('selRes');
 const selQuality = document.getElementById('selQuality');
 const selAA = document.getElementById('selAA');
-const selNet = document.getElementById('selNet');
 
 const dropzone = document.getElementById('dropzone');
 const installedCard = document.getElementById('installedCard');
@@ -39,8 +38,14 @@ const btnPickFolder = document.getElementById('btnPickFolder');
 const btnReimport = document.getElementById('btnReimport');
 const inputExe = document.getElementById('inputExe');
 const inputFolder = document.getElementById('inputFolder');
-const relayRow = document.getElementById('relayRow');
+const btnSetupOnline = document.getElementById('btnSetupOnline');
+const onlinePanel = document.getElementById('onlinePanel');
+const onlineStatusPill = document.getElementById('onlineStatusPill');
+const linkRelayDownload = document.getElementById('linkRelayDownload');
 const inputRelay = document.getElementById('inputRelay');
+const btnVerifyRelay = document.getElementById('btnVerifyRelay');
+const btnClearRelay = document.getElementById('btnClearRelay');
+const relayMsg = document.getElementById('relayMsg');
 
 const stFps = document.getElementById('stFps');
 const stAdvFps = document.getElementById('stAdvFps');
@@ -56,20 +61,106 @@ const params = new URLSearchParams(window.location.search);
 const savedRes = params.get('res') || localStorage.getItem('tmnf_res') || '1512x945';
 const savedQuality = params.get('quality') || localStorage.getItem('tmnf_quality') || 'pc2';
 const savedAA = params.get('aa') || localStorage.getItem('tmnf_aa') || 'auto';
-const savedNet = params.get('net') || localStorage.getItem('tmnf_net') || 'offline';
-const savedRelay = params.get('relay') || localStorage.getItem('tmnf_relay') || '';
+const savedRelay = (params.get('relay') ?? localStorage.getItem('tmnf_relay') ?? '').trim();
 
 if (selRes && Array.from(selRes.options).some((o) => o.value === savedRes)) selRes.value = savedRes;
 if (selQuality && Array.from(selQuality.options).some((o) => o.value === savedQuality)) selQuality.value = savedQuality;
 if (selAA && Array.from(selAA.options).some((o) => o.value === savedAA)) selAA.value = savedAA;
-if (selNet && Array.from(selNet.options).some((o) => o.value === savedNet)) selNet.value = savedNet;
 if (inputRelay) inputRelay.value = savedRelay;
 
-function syncRelayVisibility() {
-  if (!relayRow) return;
-  relayRow.classList.toggle('hidden', (selNet?.value || 'offline') !== 'online');
+// Auto-detect OS for primary GitHub Release download button
+const RELEASES_BASE = 'https://github.com/rstreefland/tmnf-wasm/releases/latest/download/';
+function configureRelayDownloadLink() {
+  if (!linkRelayDownload) return;
+  const ua = (navigator.userAgent || '').toLowerCase();
+  const plat = (navigator.platform || '').toLowerCase();
+  let asset = null;
+  let label = 'Download Relay Executable ↗';
+  if (ua.includes('win') || plat.includes('win')) {
+    asset = 'tmnf-relay-windows-x64.exe';
+    label = 'Download for Windows (.exe) ↗';
+  } else if (ua.includes('mac') || plat.includes('mac')) {
+    asset = 'tmnf-relay-macos-arm64';
+    label = 'Download for macOS (Apple Silicon) ↗';
+  } else if (ua.includes('linux') || plat.includes('linux')) {
+    asset = 'tmnf-relay-linux-x64';
+    label = 'Download for Linux (x64) ↗';
+  }
+  if (asset) {
+    linkRelayDownload.href = RELEASES_BASE + asset;
+    linkRelayDownload.textContent = label;
+  }
 }
-syncRelayVisibility();
+configureRelayDownloadLink();
+
+function updateOnlineStatusUI(urlStr, verified = false) {
+  if (!onlineStatusPill) return;
+  const clean = (urlStr || '').trim();
+  if (clean) {
+    onlineStatusPill.textContent = verified ? `Online Ready (${clean})` : `Online Relay (${clean})`;
+    onlineStatusPill.classList.add('connected');
+  } else {
+    onlineStatusPill.textContent = 'Offline (Solo)';
+    onlineStatusPill.classList.remove('connected');
+  }
+}
+updateOnlineStatusUI(savedRelay, false);
+
+btnSetupOnline?.addEventListener('click', () => {
+  if (!onlinePanel) return;
+  const open = onlinePanel.classList.toggle('hidden') === false;
+  btnSetupOnline.classList.toggle('active', open);
+});
+
+async function verifyAndSaveRelay() {
+  const raw = (inputRelay?.value || '').trim().replace(/\/+$/, '');
+  if (!raw) {
+    localStorage.removeItem('tmnf_relay');
+    updateOnlineStatusUI('', false);
+    if (relayMsg) { relayMsg.textContent = 'Switched to Offline (Solo) mode.'; relayMsg.className = 'relay-msg'; }
+    return;
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    if (relayMsg) { relayMsg.textContent = 'Invalid URL. Paste the URL printed by the relay (e.g. http://127.0.0.1:8090).'; relayMsg.className = 'relay-msg err'; }
+    return;
+  }
+  const clean = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`;
+  if (inputRelay) inputRelay.value = clean;
+  if (relayMsg) { relayMsg.textContent = `Checking ${clean}/health...`; relayMsg.className = 'relay-msg'; }
+  try {
+    const resp = await fetch(`${clean}/health`, { cache: 'no-store' });
+    const data = await resp.json();
+    if (resp.ok && data && data.ok) {
+      localStorage.setItem('tmnf_relay', clean);
+      updateOnlineStatusUI(clean, true);
+      if (relayMsg) { relayMsg.textContent = `Connected to relay (${clean}). Online gameplay is ready!`; relayMsg.className = 'relay-msg ok'; }
+      appendLog(`[Net] Verified online relay at ${clean}`);
+      return;
+    }
+    throw new Error(`HTTP ${resp.status}`);
+  } catch (err) {
+    localStorage.setItem('tmnf_relay', clean);
+    updateOnlineStatusUI(clean, false);
+    if (relayMsg) {
+      relayMsg.textContent = `Saved URL, but could not reach ${clean}/health (${err?.message || 'network error'}). Make sure the relay executable is running.`;
+      relayMsg.className = 'relay-msg err';
+    }
+  }
+}
+
+btnVerifyRelay?.addEventListener('click', verifyAndSaveRelay);
+inputRelay?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') verifyAndSaveRelay();
+});
+btnClearRelay?.addEventListener('click', () => {
+  if (inputRelay) inputRelay.value = '';
+  localStorage.removeItem('tmnf_relay');
+  updateOnlineStatusUI('', false);
+  if (relayMsg) { relayMsg.textContent = 'Offline (Solo) mode selected.'; relayMsg.className = 'relay-msg'; }
+});
 
 function getSelectedConfig() {
   const resVal = selRes?.value || '1512x945';
@@ -78,9 +169,8 @@ function getSelectedConfig() {
   const height = Math.max(480, parseInt(hStr, 10) || 945);
   const quality = selQuality?.value || 'pc2';
   const aa = selAA?.value || 'auto';
-  const net = selNet?.value || 'offline';
-  const relayUrl = (inputRelay?.value || '').trim();
-  return { resVal, width, height, quality, aa, net, relayUrl };
+  const relayUrl = (inputRelay?.value || '').trim().replace(/\/+$/, '');
+  return { resVal, width, height, quality, aa, relayUrl };
 }
 
 function applyCanvasSize(w, h) {
@@ -93,29 +183,24 @@ function applyCanvasSize(w, h) {
   applyCanvasSize(cfg.width, cfg.height);
 }
 
-for (const el of [selRes, selQuality, selAA, selNet]) {
+for (const el of [selRes, selQuality, selAA]) {
   el?.addEventListener('change', () => {
-    syncRelayVisibility();
     const cfg = getSelectedConfig();
     localStorage.setItem('tmnf_res', cfg.resVal);
     localStorage.setItem('tmnf_quality', cfg.quality);
     localStorage.setItem('tmnf_aa', cfg.aa);
-    localStorage.setItem('tmnf_net', cfg.net);
     applyCanvasSize(cfg.width, cfg.height);
     if (runtime) {
       const url = new URL(window.location.href);
       url.searchParams.set('res', cfg.resVal);
       url.searchParams.set('quality', cfg.quality);
       url.searchParams.set('aa', cfg.aa);
-      url.searchParams.set('net', cfg.net);
       if (cfg.relayUrl) url.searchParams.set('relay', cfg.relayUrl);
+      else url.searchParams.delete('relay');
       window.location.href = url.toString();
     }
   });
 }
-inputRelay?.addEventListener('change', () => {
-  localStorage.setItem('tmnf_relay', inputRelay.value.trim());
-});
 
 let runtime = null;
 let paused = false;
@@ -403,7 +488,7 @@ async function launch() {
       removeUserDataFile(rel).catch(() => {});
     };
 
-    const wantOnline = cfg.net === 'online' && cfg.relayUrl.length > 0;
+    const wantOnline = cfg.relayUrl.length > 0;
     runtime = new TmWasmRuntime({
       vfs,
       width: cfg.width,
