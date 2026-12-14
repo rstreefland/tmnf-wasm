@@ -416,11 +416,14 @@
 
         <div class="online-panel hidden" id="onlinePanel">
           <div>
-            Browsers can't open raw TCP/UDP game sockets directly. To play online multiplayer, download and run the lightweight local relay executable, then paste the <b>Relay URL</b> it prints below:
+            Browsers can't open raw TCP/UDP game sockets directly. Download and run the single universal relay binary (works on <b>Windows, macOS &amp; Linux</b>), then paste the <b>Relay URL</b> it prints below:
           </div>
           <div class="online-downloads">
-            <a id="linkRelayDownload" class="dl-btn" href="https://github.com/rstreefland/tmnf-wasm/releases/latest" target="_blank" rel="noopener noreferrer">Download Relay Executable ↗</a>
-            <a href="https://github.com/rstreefland/tmnf-wasm/releases/latest" target="_blank" rel="noopener noreferrer">All OS builds (macOS / Windows / Linux) ↗</a>
+            <a id="linkRelayDownload" class="dl-btn" href="https://github.com/rstreefland/tmnf-wasm/releases/latest/download/tmnf-relay.com" target="_blank" rel="noopener noreferrer">Download tmnf-relay.com (Windows · macOS · Linux) ↗</a>
+            <a href="https://github.com/rstreefland/tmnf-wasm/releases/latest" target="_blank" rel="noopener noreferrer">Release page ↗</a>
+          </div>
+          <div style="font-size:11px; color:var(--muted);">
+            Windows: double-click <code>tmnf-relay.com</code> · macOS / Linux: <code>chmod +x tmnf-relay.com &amp;&amp; ./tmnf-relay.com</code>
           </div>
           <div class="relay-input-row">
             <input type="text" id="inputRelay" placeholder="http://127.0.0.1:8090" />

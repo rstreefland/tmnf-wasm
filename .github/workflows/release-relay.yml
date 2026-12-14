@@ -1,4 +1,4 @@
-name: Build & Release Online Relay Executables
+name: Build & Release Universal Online Relay (APE)
 
 on:
   push:
@@ -15,89 +15,189 @@ permissions:
   contents: write
 
 jobs:
-  build-relay:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-14
-            asset: tmnf-relay-macos-arm64
-          - os: macos-15-intel
-            asset: tmnf-relay-macos-x64
-          - os: ubuntu-latest
-            asset: tmnf-relay-linux-x64
-          - os: windows-latest
-            asset: tmnf-relay-windows-x64.exe
-
-    runs-on: ${{ matrix.os }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22 (official SEA-enabled binary)
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Build standalone relay executable
-        env:
-          RELAY_OUT_NAME: ${{ matrix.asset }}
-        run: node scripts/build_relay_exe.mjs
-
-      - name: Smoke-test compiled executable
-        shell: bash
-        env:
-          ASSET: ${{ matrix.asset }}
-        run: |
-          node --input-type=module -e '
-            import { spawn } from "node:child_process";
-            import path from "node:path";
-            const bin = path.resolve("dist-relay", process.env.ASSET);
-            const child = spawn(bin, [], { env: { ...process.env, PORT: "18095" }, stdio: ["ignore", "pipe", "pipe"] });
-            let out = "";
-            await new Promise((resolve, reject) => {
-              const t = setTimeout(() => reject(new Error("Relay timeout:\n" + out)), 15000);
-              child.stdout.on("data", (d) => { out += d.toString(); if (out.includes("http://127.0.0.1:18095")) { clearTimeout(t); resolve(); } });
-              child.stderr.on("data", (d) => { out += d.toString(); });
-            });
-            const res = await fetch("http://127.0.0.1:18095/health");
-            const json = await res.json();
-            if (!res.ok || !json.ok) throw new Error("Health check failed: " + res.status);
-            if (res.headers.get("access-control-allow-private-network") !== "true") throw new Error("Missing PNA header");
-            console.log("Smoke test PASSED for", process.env.ASSET, json);
-            child.kill();
-          '
-
-      - name: Upload built executable artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.asset }}
-          path: dist-relay/${{ matrix.asset }}
-
-  release:
-    needs: build-relay
+  build-ape:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download all relay executables
+      - name: Download & set up Cosmopolitan toolchain (cosmocc)
+        run: |
+          mkdir -p /tmp/cosmocc
+          curl -fSL https://cosmo.zip/pub/cosmocc/cosmocc.zip -o /tmp/cosmocc.zip
+          unzip -q /tmp/cosmocc.zip -d /tmp/cosmocc
+          echo "/tmp/cosmocc/bin" >> "$GITHUB_PATH"
+          /tmp/cosmocc/bin/cosmocc --version
+
+      - name: Build mbedTLS 2.28.9 (TLS 1.0..1.2) + tmnf-relay.com (Fat x86_64 + arm64 APE)
+        run: |
+          set -euo pipefail
+          curl -fSL https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/v2.28.9.tar.gz -o /tmp/mbedtls.tar.gz
+          tar -xzf /tmp/mbedtls.tar.gz -C /tmp
+          MBED=/tmp/mbedtls-2.28.9
+
+          # Ensure legacy TLS 1.0 + RSA/AES/RC4 ciphers are enabled for 2008 Nadeo master servers
+          cat >> "$MBED/include/mbedtls/config.h" << 'EOF'
+          #ifndef MBEDTLS_SSL_PROTO_TLS1
+          #define MBEDTLS_SSL_PROTO_TLS1
+          #endif
+          #ifndef MBEDTLS_SSL_PROTO_TLS1_1
+          #define MBEDTLS_SSL_PROTO_TLS1_1
+          #endif
+          #ifndef MBEDTLS_SSL_PROTO_TLS1_2
+          #define MBEDTLS_SSL_PROTO_TLS1_2
+          #endif
+          #ifndef MBEDTLS_ARC4_C
+          #define MBEDTLS_ARC4_C
+          #endif
+          #ifndef MBEDTLS_SSL_RENEGOTIATION
+          #define MBEDTLS_SSL_RENEGOTIATION
+          #endif
+          EOF
+
+          # Compile mbedTLS library with cosmocc (produces dual-arch .o + .aarch64/.o automatically)
+          mkdir -p /tmp/mbed-build dist-relay
+          cd "$MBED/library"
+          OBJS=""
+          for src in *.c; do
+            obj="/tmp/mbed-build/${src%.c}.o"
+            cosmocc -O2 -I"$MBED/include" -Wno-unused-function -Wno-deprecated-declarations -c "$src" -o "$obj"
+            OBJS="$OBJS $obj"
+          done
+          cd "$GITHUB_WORKSPACE"
+
+          # Link ONE single universal Actually Portable Executable (runs on Windows, macOS arm64/x64, Linux arm64/x64, BSD)
+          cosmocc -O2 -Wall -Wextra -Wno-unused-parameter \
+            -I"$MBED/include" \
+            src/relay/tmnf_relay.c $OBJS \
+            -o dist-relay/tmnf-relay.com
+
+          chmod +x dist-relay/tmnf-relay.com
+          ls -lh dist-relay/tmnf-relay.com
+
+      - name: Upload universal APE binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmnf-relay-ape
+          path: dist-relay/tmnf-relay.com
+
+  verify-ape:
+    needs: build-ape
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Setup Node.js for test harness
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download universal tmnf-relay.com
         uses: actions/download-artifact@v4
         with:
+          name: tmnf-relay-ape
+          path: .
+
+      - name: Run & verify identical tmnf-relay.com natively on ${{ matrix.os }}
+        shell: bash
+        run: |
+          chmod +x ./tmnf-relay.com || true
+          node --input-type=module -e '
+            import { spawn } from "node:child_process";
+            import path from "node:path";
+
+            const bin = path.resolve("tmnf-relay.com");
+            // On Linux/macOS without binfmt_misc, `sh tmnf-relay.com` bootstraps the APE loader if direct exec returns ENOEXEC
+            let child;
+            if (process.platform === "win32") {
+              child = spawn(bin, [], { env: { ...process.env, PORT: "18095" }, stdio: ["ignore", "pipe", "pipe"] });
+            } else {
+              child = spawn("/bin/sh", ["-c", `"$1"` , "--", bin], { env: { ...process.env, PORT: "18095" }, stdio: ["ignore", "pipe", "pipe"] });
+            }
+
+            let out = "";
+            await new Promise((resolve, reject) => {
+              const t = setTimeout(() => reject(new Error("Relay timeout:\n" + out)), 20000);
+              child.stdout.on("data", (d) => { out += d.toString(); if (out.includes("http://127.0.0.1:18095")) { clearTimeout(t); resolve(); } });
+              child.stderr.on("data", (d) => { out += d.toString(); });
+              child.on("exit", (code) => { clearTimeout(t); reject(new Error("Exited early " + code + ":\n" + out)); });
+            });
+            console.log("Banner OK on", process.platform, process.arch);
+
+            // 1. Health + PNA/CORS headers
+            const opt = await fetch("http://127.0.0.1:18095/health", { method: "OPTIONS" });
+            if (opt.status !== 204 || opt.headers.get("access-control-allow-private-network") !== "true") {
+              throw new Error("Bad PNA/CORS preflight: " + opt.status);
+            }
+            const hRes = await fetch("http://127.0.0.1:18095/health");
+            const hJson = await hRes.json();
+            if (!hRes.ok || !hJson.ok || !hJson.portable) throw new Error("Health failed: " + JSON.stringify(hJson));
+
+            // 2. Local IP + DNS
+            const ipJson = await (await fetch("http://127.0.0.1:18095/api/local-ip")).json();
+            if (!ipJson.ip || !ipJson.ipU32) throw new Error("local-ip failed: " + JSON.stringify(ipJson));
+            const dnsJson = await (await fetch("http://127.0.0.1:18095/api/dns?host=game2.trackmaniaforever.com")).json();
+            if (!dnsJson.ok || !dnsJson.ip) throw new Error("DNS failed: " + JSON.stringify(dnsJson));
+
+            // 3. Real legacy TLS 1.0 HTTPS proxy test against Nadeo master server
+            const tlsRes = await (await fetch("http://127.0.0.1:18095/api/http-proxy", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ method: "GET", url: "https://game2.trackmaniaforever.com/" }),
+            })).json();
+            if (!tlsRes.ok || tlsRes.status === 0) throw new Error("Legacy TLS 1.0 proxy failed: " + JSON.stringify(tlsRes));
+            console.log("Legacy TLS 1.0 to Nadeo master server OK! status=", tlsRes.status);
+
+            // 4. WebSocket /api/net-ws + udp_bind
+            const ws = new WebSocket("ws://127.0.0.1:18095/api/net-ws");
+            await new Promise((res, rej) => { ws.addEventListener("open", res, { once: true }); ws.addEventListener("error", rej, { once: true }); });
+            const boundMsg = await new Promise((res, rej) => {
+              const t = setTimeout(() => rej(new Error("WS udp_bind timeout")), 5000);
+              ws.addEventListener("message", (ev) => { clearTimeout(t); res(JSON.parse(ev.data)); }, { once: true });
+              ws.send(JSON.stringify({ op: "udp_bind", id: 42, port: 0 }));
+            });
+            if (boundMsg.op !== "udp_bound" || !boundMsg.ok || !boundMsg.port) {
+              throw new Error("WS udp_bind failed: " + JSON.stringify(boundMsg));
+            }
+            console.log("WebSocket + UDP bind OK! port=", boundMsg.port);
+            ws.close();
+            child.kill();
+          '
+
+  release:
+    needs: verify-ape
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download verified universal tmnf-relay.com
+        uses: actions/download-artifact@v4
+        with:
+          name: tmnf-relay-ape
           path: release-assets
-          merge-multiple: true
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag || 'v1.0.0' }}
         run: |
-          chmod +x release-assets/tmnf-relay-macos-* release-assets/tmnf-relay-linux-* || true
-          ls -lh release-assets/
+          chmod +x release-assets/tmnf-relay.com
+          ls -lh release-assets/tmnf-relay.com
+          cat > /tmp/release-notes.md << 'EOF'
+          **One single binary (`tmnf-relay.com`) that runs natively on Windows (x64), macOS (Apple Silicon & Intel), Linux (x64 & arm64), and BSDs** — compiled with [Cosmopolitan Libc](https://github.com/jart/cosmopolitan) + mbedTLS 2.28 (with legacy TLS 1.0 support for Nadeo's master server).
+
+          ### Usage
+          - **Windows:** Double-click `tmnf-relay.com`
+          - **macOS / Linux:** `chmod +x tmnf-relay.com && ./tmnf-relay.com`
+          - Paste the printed **Relay URL** (e.g. `http://127.0.0.1:8090`) into **Set up online gameplay** in the browser.
+          EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
+            gh release upload "$TAG" release-assets/tmnf-relay.com --clobber
           else
-            gh release create "$TAG" release-assets/* \
-              --title "TMNF WASM Online Relay $TAG" \
-              --notes "Standalone zero-dependency online multiplayer relay executables for macOS (Apple Silicon & Intel), Windows (x64), and Linux (x64). Run the executable for your OS and paste the printed Relay URL into **Set up online gameplay** in the browser."
+            gh release create "$TAG" release-assets/tmnf-relay.com \
+              --title "TMNF WASM Online Relay $TAG (Universal APE)" \
+              --notes-file /tmp/release-notes.md
           fi

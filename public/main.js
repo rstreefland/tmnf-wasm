@@ -68,30 +68,10 @@ if (selQuality && Array.from(selQuality.options).some((o) => o.value === savedQu
 if (selAA && Array.from(selAA.options).some((o) => o.value === savedAA)) selAA.value = savedAA;
 if (inputRelay) inputRelay.value = savedRelay;
 
-// Auto-detect OS for primary GitHub Release download button
-const RELEASES_BASE = 'https://github.com/rstreefland/tmnf-wasm/releases/latest/download/';
-function configureRelayDownloadLink() {
-  if (!linkRelayDownload) return;
-  const ua = (navigator.userAgent || '').toLowerCase();
-  const plat = (navigator.platform || '').toLowerCase();
-  let asset = null;
-  let label = 'Download Relay Executable ↗';
-  if (ua.includes('win') || plat.includes('win')) {
-    asset = 'tmnf-relay-windows-x64.exe';
-    label = 'Download for Windows (.exe) ↗';
-  } else if (ua.includes('mac') || plat.includes('mac')) {
-    asset = 'tmnf-relay-macos-arm64';
-    label = 'Download for macOS (Apple Silicon) ↗';
-  } else if (ua.includes('linux') || plat.includes('linux')) {
-    asset = 'tmnf-relay-linux-x64';
-    label = 'Download for Linux (x64) ↗';
-  }
-  if (asset) {
-    linkRelayDownload.href = RELEASES_BASE + asset;
-    linkRelayDownload.textContent = label;
-  }
+// Universal Actually Portable Executable (Cosmopolitan APE) runs on Windows, macOS & Linux
+if (linkRelayDownload) {
+  linkRelayDownload.href = 'https://github.com/rstreefland/tmnf-wasm/releases/latest/download/tmnf-relay.com';
 }
-configureRelayDownloadLink();
 
 function updateOnlineStatusUI(urlStr, verified = false) {
   if (!onlineStatusPill) return;
