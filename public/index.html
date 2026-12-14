@@ -443,7 +443,7 @@
     }
     .error-msg.hidden { display: none; }
 
-    /* ---- Mobile Touch Controls Overlay (Virtual Joystick + Quick Track Actions) ---- */
+    /* ---- Mobile Touch Controls Overlay (Bottom-Left Pedals + Bottom-Right Steering Joystick + Quick Actions) ---- */
     #touchControls {
       position: absolute;
       inset: 0;
@@ -456,31 +456,30 @@
     #touchControls.hidden { display: none; }
     .touch-actions {
       position: absolute;
-      left: max(16px, env(safe-area-inset-left, 0px));
-      bottom: max(18px, env(safe-area-inset-bottom, 0px));
-      display: grid;
-      grid-template-columns: repeat(2, 68px);
-      gap: 10px;
+      top: max(10px, env(safe-area-inset-top, 0px));
+      left: max(12px, env(safe-area-inset-left, 0px));
+      display: flex;
+      gap: 7px;
       pointer-events: auto;
       touch-action: none;
     }
     .touch-btn {
-      height: 44px;
-      padding: 0 6px;
-      border-radius: 12px;
-      background: rgba(15, 23, 38, 0.62);
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 9px;
+      background: rgba(15, 23, 38, 0.56);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
-      border: 1px solid rgba(148, 163, 184, 0.3);
-      color: rgba(241, 245, 249, 0.92);
-      font-size: 11.5px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      color: rgba(241, 245, 249, 0.9);
+      font-size: 11px;
       font-weight: 700;
-      letter-spacing: 0.3px;
+      letter-spacing: 0.25px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       touch-action: none;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     }
     .touch-btn.pressed, .touch-btn:active {
       background: rgba(56, 189, 248, 0.38);
@@ -488,17 +487,89 @@
       color: #fff;
       transform: scale(0.95);
     }
+    .touch-pedals {
+      position: absolute;
+      left: max(16px, env(safe-area-inset-left, 0px));
+      bottom: max(18px, env(safe-area-inset-bottom, 0px));
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      pointer-events: auto;
+      touch-action: none;
+    }
+    .pedal-btn {
+      position: relative;
+      border-radius: 16px;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 6px 10px;
+      touch-action: none;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+      transition: transform 0.06s ease, background 0.06s ease, border-color 0.06s ease, box-shadow 0.06s ease;
+    }
+    .pedal-treads {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 62%;
+      pointer-events: none;
+    }
+    .pedal-treads span {
+      display: block;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.2);
+    }
+    .pedal-label {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      pointer-events: none;
+    }
+    .pedal-brake {
+      width: 74px;
+      height: 102px;
+      background: linear-gradient(180deg, rgba(127, 29, 29, 0.58) 0%, rgba(15, 23, 38, 0.78) 100%);
+      border: 2px solid rgba(248, 113, 113, 0.45);
+      color: #fecaca;
+    }
+    .pedal-brake.pressed, .pedal-brake:active {
+      background: linear-gradient(180deg, rgba(239, 68, 68, 0.78) 0%, rgba(153, 27, 27, 0.85) 100%);
+      border-color: var(--danger);
+      color: #fff;
+      box-shadow: 0 0 22px rgba(248, 113, 113, 0.55);
+      transform: scale(0.95) translateY(2px);
+    }
+    .pedal-gas {
+      width: 80px;
+      height: 124px;
+      background: linear-gradient(180deg, rgba(54, 83, 20, 0.62) 0%, rgba(15, 23, 38, 0.78) 100%);
+      border: 2px solid rgba(163, 230, 53, 0.5);
+      color: #ecfccb;
+    }
+    .pedal-gas.pressed, .pedal-gas:active {
+      background: linear-gradient(180deg, rgba(132, 204, 22, 0.82) 0%, rgba(63, 98, 18, 0.88) 100%);
+      border-color: var(--lime);
+      color: #fff;
+      box-shadow: 0 0 24px rgba(163, 230, 53, 0.55);
+      transform: scale(0.95) translateY(2px);
+    }
     .joystick-zone {
       position: absolute;
       right: max(18px, env(safe-area-inset-right, 0px));
-      bottom: max(18px, env(safe-area-inset-bottom, 0px));
-      width: 146px;
-      height: 146px;
-      border-radius: 50%;
-      background: radial-gradient(circle at center, rgba(15, 23, 38, 0.45) 0%, rgba(15, 23, 38, 0.72) 100%);
+      bottom: max(22px, env(safe-area-inset-bottom, 0px));
+      width: 176px;
+      height: 86px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, rgba(15, 23, 38, 0.58) 0%, rgba(15, 23, 38, 0.78) 100%);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
-      border: 2px solid rgba(148, 163, 184, 0.34);
+      border: 2px solid rgba(148, 163, 184, 0.36);
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55), inset 0 0 18px rgba(56, 189, 248, 0.08);
       pointer-events: auto;
       touch-action: none;
@@ -506,31 +577,36 @@
       align-items: center;
       justify-content: center;
     }
+    .joystick-zone::before {
+      content: "";
+      position: absolute;
+      width: 2px;
+      height: 22px;
+      border-radius: 2px;
+      background: rgba(148, 163, 184, 0.28);
+      pointer-events: none;
+    }
     .joystick-zone.active {
-      border-color: rgba(56, 189, 248, 0.65);
+      border-color: rgba(56, 189, 248, 0.72);
     }
     .joy-dir {
       position: absolute;
-      font-size: 11px;
+      font-size: 13px;
       font-weight: 800;
-      color: rgba(148, 163, 184, 0.45);
+      color: rgba(148, 163, 184, 0.5);
       pointer-events: none;
       transition: color 0.06s ease, transform 0.06s ease;
     }
-    .joy-dir.up    { top: 10px; left: 50%; transform: translateX(-50%); }
-    .joy-dir.down  { bottom: 10px; left: 50%; transform: translateX(-50%); }
-    .joy-dir.left  { left: 12px; top: 50%; transform: translateY(-50%); }
-    .joy-dir.right { right: 12px; top: 50%; transform: translateY(-50%); }
-    .joy-dir.up.on    { color: var(--lime); text-shadow: 0 0 10px rgba(163, 230, 53, 0.85); }
-    .joy-dir.down.on  { color: var(--danger); text-shadow: 0 0 10px rgba(248, 113, 113, 0.85); }
+    .joy-dir.left  { left: 16px; top: 50%; transform: translateY(-50%); }
+    .joy-dir.right { right: 16px; top: 50%; transform: translateY(-50%); }
     .joy-dir.left.on,
-    .joy-dir.right.on { color: var(--accent); text-shadow: 0 0 10px rgba(56, 189, 248, 0.85); }
+    .joy-dir.right.on { color: var(--accent); text-shadow: 0 0 12px rgba(56, 189, 248, 0.9); }
     .joystick-knob {
       width: 58px;
       height: 58px;
       border-radius: 50%;
       background: radial-gradient(circle at 35% 30%, #38bdf8 0%, #0284c7 62%, #0c4a6e 100%);
-      border: 2px solid rgba(224, 242, 254, 0.78);
+      border: 2px solid rgba(224, 242, 254, 0.8);
       box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6), inset 0 2px 6px rgba(255, 255, 255, 0.35);
       pointer-events: none;
       will-change: transform;
@@ -621,23 +697,36 @@
       }
     }
 
-    /* Portrait phone: anchor landscape game canvas near top so bottom joystick never covers the road */
+    /* Portrait phone: anchor landscape game canvas near top so pedals & joystick sit cleanly below */
     @media (max-width: 600px) and (orientation: portrait) {
       main {
         align-items: flex-start;
-        padding-top: 18px;
+        padding-top: 16px;
       }
       #glCanvas {
         width: 100%;
-        max-height: calc(100dvh - var(--header-h) - 210px);
+        max-height: calc(100dvh - var(--header-h) - 240px);
         border-left: none;
         border-right: none;
       }
       .touch-actions {
-        bottom: max(28px, env(safe-area-inset-bottom, 0px));
+        top: auto;
+        left: 50%;
+        transform: translateX(-50%);
+        bottom: calc(max(26px, env(safe-area-inset-bottom, 0px)) + 150px);
       }
-      .joystick-zone {
+      .touch-pedals {
+        left: max(14px, env(safe-area-inset-left, 0px));
         bottom: max(26px, env(safe-area-inset-bottom, 0px));
+        gap: 10px;
+      }
+      .pedal-brake { width: 68px; height: 96px; }
+      .pedal-gas   { width: 74px; height: 118px; }
+      .joystick-zone {
+        right: max(14px, env(safe-area-inset-right, 0px));
+        bottom: max(38px, env(safe-area-inset-bottom, 0px));
+        width: 168px;
+        height: 82px;
       }
     }
 
@@ -663,20 +752,26 @@
       }
       .controls-actions { gap: 6px; padding-top: 2px; }
       .controls-actions button { height: 32px; font-size: 12px; }
-      .joystick-zone {
-        width: 126px;
-        height: 126px;
-        right: max(14px, env(safe-area-inset-right, 0px));
-        bottom: max(12px, env(safe-area-inset-bottom, 0px));
-      }
-      .joystick-knob { width: 50px; height: 50px; }
       .touch-actions {
+        top: max(8px, env(safe-area-inset-top, 0px));
+        left: max(10px, env(safe-area-inset-left, 0px));
+        gap: 6px;
+      }
+      .touch-btn { height: 30px; padding: 0 9px; font-size: 10.5px; }
+      .touch-pedals {
         left: max(12px, env(safe-area-inset-left, 0px));
         bottom: max(12px, env(safe-area-inset-bottom, 0px));
-        grid-template-columns: repeat(2, 62px);
-        gap: 7px;
+        gap: 10px;
       }
-      .touch-btn { height: 38px; font-size: 11px; }
+      .pedal-brake { width: 66px; height: 88px; border-radius: 14px; }
+      .pedal-gas   { width: 72px; height: 108px; border-radius: 14px; }
+      .joystick-zone {
+        width: 162px;
+        height: 78px;
+        right: max(14px, env(safe-area-inset-right, 0px));
+        bottom: max(18px, env(safe-area-inset-bottom, 0px));
+      }
+      .joystick-knob { width: 52px; height: 52px; }
     }
 
     /* ---- Mobile Immersive Edge-to-Edge Mode (hides top bar for true iPhone fullscreen) ---- */
@@ -866,9 +961,17 @@
         <button type="button" class="touch-btn" id="btnTouchCam" aria-label="Switch camera">Cam 1</button>
         <button type="button" class="touch-btn" data-key="Escape" aria-label="Menu or Back">Menu</button>
       </div>
-      <div class="joystick-zone" id="touchJoystick" role="application" aria-label="Car driving joystick">
-        <span class="joy-dir up" id="joyDirUp">▲</span>
-        <span class="joy-dir down" id="joyDirDown">▼</span>
+      <div class="touch-pedals" id="touchPedals">
+        <button type="button" class="pedal-btn pedal-brake" id="btnPedalBrake" data-key="ArrowDown" aria-label="Brake or Reverse">
+          <span class="pedal-treads"><span></span><span></span><span></span></span>
+          <span class="pedal-label">Brake</span>
+        </button>
+        <button type="button" class="pedal-btn pedal-gas" id="btnPedalGas" data-key="ArrowUp" aria-label="Accelerate">
+          <span class="pedal-treads"><span></span><span></span><span></span><span></span></span>
+          <span class="pedal-label">Gas</span>
+        </button>
+      </div>
+      <div class="joystick-zone" id="touchJoystick" role="application" aria-label="Car steering joystick">
         <span class="joy-dir left" id="joyDirLeft">◀</span>
         <span class="joy-dir right" id="joyDirRight">▶</span>
         <div class="joystick-knob" id="touchJoystickKnob"></div>

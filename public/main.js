@@ -49,8 +49,6 @@ const selTouch = document.getElementById('selTouch');
 const touchControls = document.getElementById('touchControls');
 const touchJoystick = document.getElementById('touchJoystick');
 const touchJoystickKnob = document.getElementById('touchJoystickKnob');
-const joyDirUp = document.getElementById('joyDirUp');
-const joyDirDown = document.getElementById('joyDirDown');
 const joyDirLeft = document.getElementById('joyDirLeft');
 const joyDirRight = document.getElementById('joyDirRight');
 const btnTouchCam = document.getElementById('btnTouchCam');
@@ -510,57 +508,38 @@ function syncPauseButtons() {
   if (btnMobilePause) btnMobilePause.textContent = label;
 }
 
-// ---- Virtual Driving Joystick (bottom-right) & Quick Track Buttons (bottom-left) ----
+// ---- Steering Joystick (bottom-right, horizontal steer only) + Brake/Gas Pedals (bottom-left) + Quick Actions ----
 function initMobileTouchControls() {
   if (touchJoystick && touchJoystickKnob) {
     let activePtr = null;
-    const joyState = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false };
+    const joyState = { ArrowLeft: false, ArrowRight: false };
 
-    const applyJoy = (up, down, left, right, ts) => {
-      if (joyState.ArrowUp !== up) { joyState.ArrowUp = up; inputBridge?.setVirtualKey('ArrowUp', up, ts); }
-      if (joyState.ArrowDown !== down) { joyState.ArrowDown = down; inputBridge?.setVirtualKey('ArrowDown', down, ts); }
+    const applySteer = (left, right, ts) => {
       if (joyState.ArrowLeft !== left) { joyState.ArrowLeft = left; inputBridge?.setVirtualKey('ArrowLeft', left, ts); }
       if (joyState.ArrowRight !== right) { joyState.ArrowRight = right; inputBridge?.setVirtualKey('ArrowRight', right, ts); }
-      joyDirUp?.classList.toggle('on', up);
-      joyDirDown?.classList.toggle('on', down);
       joyDirLeft?.classList.toggle('on', left);
       joyDirRight?.classList.toggle('on', right);
     };
 
-    const updateStick = (clientX, clientY, ts) => {
+    const updateStick = (clientX, ts) => {
       const rect = touchJoystick.getBoundingClientRect();
       const cx = rect.left + rect.width * 0.5;
-      const cy = rect.top + rect.height * 0.5;
-      const maxR = Math.max(24, rect.width * 0.34);
-      let dx = clientX - cx;
-      let dy = clientY - cy;
-      const dist = Math.hypot(dx, dy);
-      if (dist > maxR) {
-        const s = maxR / dist;
-        dx *= s;
-        dy *= s;
-      }
-      touchJoystickKnob.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
-      const nx = dx / maxR;
-      const ny = dy / maxR;
-      const r = Math.min(1, dist / maxR);
-      if (r < 0.16) {
-        applyJoy(false, false, false, false, ts);
-      } else {
-        // Generous upper arc for gas + simultaneous diagonal steering; slightly firmer down threshold to prevent accidental braking
-        const up = ny < -0.22;
-        const down = ny > 0.30;
-        const left = nx < -0.24;
-        const right = nx > 0.24;
-        applyJoy(up, down, left, right, ts);
-      }
+      const knobW = touchJoystickKnob.offsetWidth || 56;
+      const maxX = Math.max(24, (rect.width - knobW) * 0.5 - 8);
+      const dx = Math.max(-maxX, Math.min(maxX, clientX - cx));
+      touchJoystickKnob.style.transform = `translate3d(${dx.toFixed(1)}px, 0px, 0)`;
+      const nx = dx / maxX;
+      // Clean horizontal steering deadzone — vertical thumb drift never affects steering or gas/brake!
+      const left = nx <= -0.14;
+      const right = nx >= 0.14;
+      applySteer(left, right, ts);
     };
 
     const resetStick = (ts = performance.now()) => {
       activePtr = null;
       touchJoystick.classList.remove('active');
       touchJoystickKnob.style.transform = 'translate3d(0px, 0px, 0px)';
-      applyJoy(false, false, false, false, ts);
+      applySteer(false, false, ts);
     };
 
     touchJoystick.addEventListener('pointerdown', (e) => {
@@ -570,12 +549,12 @@ function initMobileTouchControls() {
       activePtr = e.pointerId;
       try { touchJoystick.setPointerCapture(e.pointerId); } catch {}
       touchJoystick.classList.add('active');
-      updateStick(e.clientX, e.clientY, e.timeStamp);
+      updateStick(e.clientX, e.timeStamp);
     });
     touchJoystick.addEventListener('pointermove', (e) => {
       if (e.pointerId !== activePtr) return;
       e.preventDefault();
-      updateStick(e.clientX, e.clientY, e.timeStamp);
+      updateStick(e.clientX, e.timeStamp);
     });
     const endStick = (e) => {
       if (e.pointerId !== activePtr) return;
@@ -593,8 +572,8 @@ function initMobileTouchControls() {
     });
   }
 
-  // Bottom-left quick track action buttons (Respawn / Restart / Menu)
-  for (const btn of document.querySelectorAll('#touchControls .touch-btn[data-key]')) {
+  // Pedals (Gas / Brake) + Quick Track Actions (Respawn / Restart / Menu) — each supports independent multi-touch!
+  for (const btn of document.querySelectorAll('#touchControls [data-key]')) {
     const code = btn.getAttribute('data-key');
     let ptrId = null;
     const release = (ts) => {
@@ -615,6 +594,8 @@ function initMobileTouchControls() {
     btn.addEventListener('pointerup', (e) => { if (e.pointerId === ptrId) { e.preventDefault(); release(e.timeStamp); } });
     btn.addEventListener('pointercancel', (e) => { if (e.pointerId === ptrId) release(e.timeStamp); });
     btn.addEventListener('lostpointercapture', () => release(performance.now()));
+    window.addEventListener('blur', () => release(performance.now()));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) release(performance.now()); });
   }
 
   // Camera cycler button (Cam 1 -> Cam 2 -> Cam 3)
