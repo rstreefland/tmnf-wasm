@@ -199,6 +199,13 @@
       max-height: 100vh;
       border: none;
     }
+    main:fullscreen #glCanvas.fs-fill,
+    main:-webkit-full-screen #glCanvas.fs-fill {
+      width: 100vw;
+      height: 100vh;
+      max-height: 100vh;
+      aspect-ratio: auto;
+    }
     #statsOverlay {
       position: absolute;
       top: 12px;
@@ -382,29 +389,27 @@
       <div class="field" id="resField">
         <label for="selRes">Resolution</label>
         <select id="selRes" title="Render Resolution">
-          <optgroup label="MacBook">
-            <option value="1800x1169">1800×1169 (14&quot; MacBook Pro · More Space)</option>
-            <option value="1792x1120">1792×1120 (16&quot; MacBook Pro Intel)</option>
-            <option value="1728x1117">1728×1117 (16&quot; MacBook Pro)</option>
-            <option value="1710x1107">1710×1107 (15&quot; MacBook Air · More Space)</option>
-            <option value="1512x982">1512×982 (14&quot; MacBook Pro)</option>
-            <option value="1512x945">1512×945 (14&quot; MacBook Pro · 16:10)</option>
-            <option value="1470x956">1470×956 (13.6&quot; MacBook Air)</option>
-            <option value="1440x932">1440×932 (15&quot; MacBook Air)</option>
+          <option value="auto" id="optAutoRes" selected>Auto (Fit Screen)</option>
+          <optgroup label="MacBook Retina">
+            <option value="3456x2160">3456×2160 (16&quot; MacBook Pro Retina · 16:10)</option>
+            <option value="3024x1890">3024×1890 (14&quot; MacBook Pro Retina · 16:10)</option>
+            <option value="2880x1800">2880×1800 (15&quot; MacBook Air Retina · 16:10)</option>
+            <option value="2560x1600">2560×1600 (13&quot; MacBook Retina · 16:10)</option>
+            <option value="1728x1080">1728×1080 (16&quot; MacBook Pro · 16:10)</option>
+            <option value="1512x946">1512×946 (14&quot; MacBook Pro · 16:10)</option>
           </optgroup>
           <optgroup label="4K &amp; Ultrawide">
             <option value="3840x2160">3840×2160 (4K UHD · 16:9)</option>
             <option value="3440x1440">3440×1440 (UWQHD · 21:9)</option>
-            <option value="2560x1600">2560×1600 (WQXGA · 16:10)</option>
             <option value="2560x1440">2560×1440 (1440p QHD · 16:9)</option>
             <option value="2560x1080">2560×1080 (Ultrawide · 21:9)</option>
           </optgroup>
           <optgroup label="HD &amp; Standard">
             <option value="1920x1200">1920×1200 (WUXGA · 16:10)</option>
-            <option value="1920x1080" selected>1920×1080 (1080p Full HD · 16:9)</option>
+            <option value="1920x1080">1920×1080 (1080p Full HD · 16:9)</option>
             <option value="1680x1050">1680×1050 (WSXGA+ · 16:10)</option>
             <option value="1600x900">1600×900 (HD+ · 16:9)</option>
-            <option value="1440x900">1440×900 (13&quot; MacBook / WXGA+)</option>
+            <option value="1440x900">1440×900 (WXGA+ · 16:10)</option>
             <option value="1366x768">1366×768 (16:9)</option>
             <option value="1280x800">1280×800 (WXGA · 16:10)</option>
             <option value="1280x720">1280×720 (720p HD · 16:9)</option>

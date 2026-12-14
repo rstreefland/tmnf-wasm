@@ -14,20 +14,24 @@
 
 typedef void (*JitFn)(CpuState * __restrict c, uint64_t stop_insn, int depth);
 
-#define JIT_HT_BITS   16u
-#define JIT_HT_SIZE   (1u << JIT_HT_BITS) /* 65536 slots */
-#define JIT_HT_MASK   (JIT_HT_SIZE - 1u)
-#define JIT_BLACKLIST 0xFFFFFFFFu
+#define JIT_HT_BITS    17u
+#define JIT_HT_SIZE    (1u << JIT_HT_BITS) /* 131072 slots */
+#define JIT_HT_MASK    (JIT_HT_SIZE - 1u)
+#define JIT_BLACKLIST  0xFFFFFFFFu
 
-#define HOT_TBL_SIZE  16384u
-#define HOT_TBL_MASK  (HOT_TBL_SIZE - 1u)
-#define HOT_THRESHOLD 16u
-#define OSR_THRESHOLD 256u
-#define HOT_Q_SIZE    4096u
-#define HOT_Q_MASK    (HOT_Q_SIZE - 1u)
+/* Fixed shared linear-memory hash table (0x01A00000..0x01B00000, 1 MB total) so
+ * JIT-compiled WASM modules can perform zero-crossing inline 1-probe call_rm dispatch! */
+#define JIT_KEYS_ADDR  0x01A00000u
+#define JIT_SLOTS_ADDR 0x01A80000u
+#define g_jit_keys     ((uint32_t *)(uintptr_t)JIT_KEYS_ADDR)
+#define g_jit_slots    ((uint32_t *)(uintptr_t)JIT_SLOTS_ADDR)
 
-static uint32_t g_jit_keys[JIT_HT_SIZE];
-static uint32_t g_jit_slots[JIT_HT_SIZE];
+#define HOT_TBL_SIZE   16384u
+#define HOT_TBL_MASK   (HOT_TBL_SIZE - 1u)
+#define HOT_THRESHOLD  16u
+#define OSR_THRESHOLD  256u
+#define HOT_Q_SIZE     4096u
+#define HOT_Q_MASK     (HOT_Q_SIZE - 1u)
 
 static uint32_t g_hot_eips[HOT_TBL_SIZE];
 static uint16_t g_hot_hits[HOT_TBL_SIZE];
@@ -148,6 +152,22 @@ void x86_jit_call(CpuState *c, uint32_t target_eip, uint32_t ret_eip, uint64_t s
         }
         x86_exec_until(c, ret_eip, stop_insn, depth + 1);
         return;
+    }
+    /* Fast-path 1b: 5-byte trampoline E9 rel32 -> 0F 3F <id> in HLE stub area (0x01910000..0x01914000) */
+    if (target_eip + 5u < c->mem_limit && mem_r8(c, target_eip) == 0xE9u) {
+        int32_t rel = (int32_t)mem_r32(c, target_eip + 1u);
+        uint32_t stub = (uint32_t)((int32_t)(target_eip + 5u) + rel);
+        if (stub >= 0x01910000u && stub + 3u < 0x01914000u &&
+            mem_r8(c, stub) == 0x0Fu && mem_r8(c, stub + 1u) == 0x3Fu) {
+            uint8_t hle_id = mem_r8(c, stub + 2u);
+            c->eip = stub + 3u;
+            exec_hle_op(c, hle_id);
+            if (c->eip == ret_eip || c->stop_reason != STOP_LIMIT || c->insn_count >= stop_insn) {
+                return;
+            }
+            x86_exec_until(c, ret_eip, stop_insn, depth + 1);
+            return;
+        }
     }
     /* Fast-path 2: Win32/COM thunk call directly without entering interpreter loop */
     if (target_eip >= THUNK_BASE_ADDR && target_eip < THUNK_END_ADDR) {

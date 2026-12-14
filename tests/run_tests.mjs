@@ -234,7 +234,92 @@ async function testDynamicX86JitExactness() {
   assert.equal(v3Jit.eax, 55);
   assert.equal(v3Jit.ebx, 55);
 
-  console.log('[PASS] Clean-room Dynamic x86-32 -> WASM JIT (integer loop + SSE + bulk-memory/FPU/FS:/leaf-inline bit-exact)');
+  // Test 4: JIT v4 features — ALU EAX/AL imm (0x25 AND/0x3D CMP/0x05 ADD), LAHF,
+  //         MSVC switch jump table (FF 24 85 disp32), virtual x87 FPU stack + FXCH, and inline call_rm
+  // Code at 0x00401000, jump table at 0x004010C0 (4 targets), helper at 0x004010E0
+  const v4Buf = new Uint8Array(0x100);
+  const w32b = (buf, off, val) => {
+    buf[off] = val & 0xFF; buf[off + 1] = (val >>> 8) & 0xFF;
+    buf[off + 2] = (val >>> 16) & 0xFF; buf[off + 3] = (val >>> 24) & 0xFF;
+  };
+  // 0x401000:
+  //   mov ecx, 4; xor esi, esi (accumulator)
+  // loop (0x401007):
+  //   dec ecx; mov eax, ecx; and eax, 0x00000003 (0x25!); cmp eax, 0x00000003 (0x3D!)
+  //   ja done (unreachable); jmp dword ptr [eax*4 + 0x004010C0]
+  // case0 (0x401050): add esi, 10; jmp next
+  // case1 (0x401060): add esi, 20; jmp next
+  // case2 (0x401070): add esi, 30; jmp next
+  // case3 (0x401080): add esi, 40; jmp next
+  // next (0x401090): test ecx, ecx; jnz loop (0x401007)
+  //   ; Virtual x87 FPU chain + FXCH: ((3.0 * 4.0) + 5.0) = 17.0 -> store to [0x500000]
+  //   mov dword ptr [0x500000], 3; fild dword ptr [0x500000]  ; st0=3
+  //   mov dword ptr [0x500004], 4; fild dword ptr [0x500004]  ; st0=4, st1=3
+  //   fxch st(1)                                              ; st0=3, st1=4
+  //   fmulp st(1), st(0)                                      ; st0=12
+  //   mov dword ptr [0x500008], 5; fild dword ptr [0x500008]  ; st0=5, st1=12
+  //   faddp st(1), st(0)                                      ; st0=17
+  //   fistp dword ptr [0x500000]                              ; [0x500000]=17
+  //   mov eax, esi; add eax, [0x500000]                       ; 100 + 17 = 117
+  //   mov edx, 0x004010E0; call edx (call_rm!)                ; + 3 = 120
+  //   lahf; mov ebx, eax; and ebx, 0xFF00; ret
+  const v4Head = Uint8Array.from([
+    0xB9, 0x04, 0x00, 0x00, 0x00,       // 0x00: mov ecx, 4
+    0x31, 0xF6,                         // 0x05: xor esi, esi
+    // loop @ 0x07:
+    0x49,                               // 0x07: dec ecx
+    0x89, 0xC8,                         // 0x08: mov eax, ecx
+    0x25, 0x03, 0x00, 0x00, 0x00,       // 0x0A: and eax, 3
+    0x3D, 0x03, 0x00, 0x00, 0x00,       // 0x0F: cmp eax, 3
+    0x77, 0x7A,                         // 0x14: ja 0x90
+    0xFF, 0x24, 0x85, 0xC0, 0x10, 0x40, 0x00, // 0x16: jmp [eax*4 + 0x004010C0]
+  ]);
+  v4Buf.set(v4Head, 0x00);
+  // Cases at 0x30, 0x38, 0x40, 0x48 -> jump to 0x50
+  const emitCase = (off, val) => {
+    v4Buf.set([0x83, 0xC6, val, 0xEB, (0x50 - (off + 5)) & 0xFF], off);
+  };
+  emitCase(0x30, 10);
+  emitCase(0x38, 20);
+  emitCase(0x40, 30);
+  emitCase(0x48, 40);
+  w32b(v4Buf, 0xC0, 0x00401030);
+  w32b(v4Buf, 0xC4, 0x00401038);
+  w32b(v4Buf, 0xC8, 0x00401040);
+  w32b(v4Buf, 0xCC, 0x00401048);
+  // Tail @ 0x50:
+  const v4Tail = Uint8Array.from([
+    0x85, 0xC9,                               // 0x50: test ecx, ecx
+    0x75, (0x07 - 0x54) & 0xFF,               // 0x52: jnz 0x07
+    0xC7, 0x05, 0x00, 0x00, 0x50, 0x00, 3, 0, 0, 0, // mov dword [0x500000], 3
+    0xDB, 0x05, 0x00, 0x00, 0x50, 0x00,       // fild dword [0x500000]
+    0xC7, 0x05, 0x04, 0x00, 0x50, 0x00, 4, 0, 0, 0, // mov dword [0x500004], 4
+    0xDB, 0x05, 0x04, 0x00, 0x50, 0x00,       // fild dword [0x500004]
+    0xD9, 0xC9,                               // fxch st(1)
+    0xDE, 0xC9,                               // fmulp st(1), st(0)
+    0xC7, 0x05, 0x08, 0x00, 0x50, 0x00, 5, 0, 0, 0, // mov dword [0x500008], 5
+    0xDB, 0x05, 0x08, 0x00, 0x50, 0x00,       // fild dword [0x500008]
+    0xDE, 0xC1,                               // faddp st(1), st(0)
+    0xDB, 0x1D, 0x00, 0x00, 0x50, 0x00,       // fistp dword [0x500000]
+    0x89, 0xF0,                               // mov eax, esi
+    0x03, 0x05, 0x00, 0x00, 0x50, 0x00,       // add eax, [0x500000]
+    0xBA, 0xE0, 0x10, 0x40, 0x00,             // mov edx, 0x004010E0
+    0xFF, 0xD2,                               // call edx (call_rm)
+    0x9F,                                     // lahf
+    0x89, 0xC3,                               // mov ebx, eax
+    0x81, 0xE3, 0x00, 0xFF, 0x00, 0x00,       // and ebx, 0xFF00
+    0xC3,                                     // ret
+  ]);
+  v4Buf.set(v4Tail, 0x50);
+  // Helper @ 0xE0: add eax, 3; ret
+  v4Buf.set([0x05, 0x03, 0x00, 0x00, 0x00, 0xC3], 0xE0);
+
+  const v4Interp = await runSnippet(v4Buf, {}, false);
+  const v4Jit = await runSnippet(v4Buf, {}, true);
+  assert.deepEqual(v4Jit, v4Interp, 'JIT v4 jump-table + virtual FPU + call_rm + LAHF must match interpreter bit-for-bit');
+  assert.equal(v4Jit.eax & 0xFF, 120);
+
+  console.log('[PASS] Clean-room Dynamic x86-32 -> WASM JIT (integer loop + SSE + bulk-memory/FPU/FS:/leaf-inline/jump-table/call_rm bit-exact)');
 }
 
 async function testDecodersAndManifest() {

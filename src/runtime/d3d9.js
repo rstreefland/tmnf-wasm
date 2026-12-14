@@ -7,8 +7,9 @@ import { D3D9_STATE_ADDR } from './memory.js';
 export function bytesPerPixelForD3DFormat(fmt) {
   switch (fmt) {
     case 20: return 3; // R8G8B8
-    case 21: case 22: case 31: case 32: case 35: case 36: case 75: case 80: return 4; // A8R8G8B8, X8R8G8B8, A2B10G10R10, D24S8
-    case 23: case 24: case 25: case 26: case 51: case 70: return 2; // R5G6B5, A1R5G5B5, A4R4G4B4, A8L8, D16
+    case 21: case 22: case 31: case 32: case 33: case 34: case 35: case 36:
+    case 62: case 63: case 64: case 75: case 77: case 80: return 4; // A8R8G8B8, X8R8G8B8, A2B10G10R10, G16R16, X8L8V8U8, Q8W8V8U8, V16U16, D24S8
+    case 23: case 24: case 25: case 26: case 51: case 60: case 61: case 70: case 81: case 117: return 2; // R5G6B5, A1R5G5B5, A4R4G4B4, A8L8, V8U8, L6V5U5, D16, L16, CxV8U8
     case 28: case 50: return 1; // A8, L8
     case 111: return 2; // R16F
     case 112: case 114: return 4; // G16R16F, R32F
@@ -19,11 +20,11 @@ export function bytesPerPixelForD3DFormat(fmt) {
 }
 
 export function surfaceByteSize(w, h, fmt) {
-  // DXT1 = 0x31545844, DXT3 = 0x33545844, DXT5 = 0x35545844
+  // DXT1 = 0x31545844, DXT3 = 0x33545844, DXT5 = 0x35545844, ATI2 = 0x32495441
   if (fmt === 0x31545844) {
     return Math.max(1, (w + 3) >> 2) * Math.max(1, (h + 3) >> 2) * 8;
   }
-  if (fmt === 0x33545844 || fmt === 0x35545844) {
+  if (fmt === 0x33545844 || fmt === 0x35545844 || fmt === 0x32495441) {
     return Math.max(1, (w + 3) >> 2) * Math.max(1, (h + 3) >> 2) * 16;
   }
   return w * h * bytesPerPixelForD3DFormat(fmt);
@@ -31,7 +32,7 @@ export function surfaceByteSize(w, h, fmt) {
 
 export function surfaceRowPitch(w, fmt) {
   if (fmt === 0x31545844) return Math.max(1, (w + 3) >> 2) * 8;
-  if (fmt === 0x33545844 || fmt === 0x35545844) return Math.max(1, (w + 3) >> 2) * 16;
+  if (fmt === 0x33545844 || fmt === 0x35545844 || fmt === 0x32495441) return Math.max(1, (w + 3) >> 2) * 16;
   return w * bytesPerPixelForD3DFormat(fmt);
 }
 
@@ -60,7 +61,7 @@ function writeD3DCaps9(mem, p, quality = 'pc2') {
   mem.w32(p + 52, 0x000000FF);
   // ShadeCaps / TextureCaps / TextureFilterCaps / CubeTextureFilterCaps / VolumeTextureFilterCaps
   mem.w32(p + 56, 0x00084208);
-  mem.w32(p + 60, 0x0001ECC5); // PERSPECTIVE | ALPHA | MIPMAP | CUBEMAP | NON-SQUARE OK (no SQUAREONLY!)
+  mem.w32(p + 60, 0x00014CC5); // PERSPECTIVE | ALPHA | MIPMAP | CUBEMAP | NON-SQUARE OK (no VOLUMEMAP)
   mem.w32(p + 64, 0x03030700);
   mem.w32(p + 68, 0x03030700);
   mem.w32(p + 72, 0x03030700);
@@ -106,7 +107,7 @@ function writeD3DCaps9(mem, p, quality = 'pc2') {
   mem.w32(p + 228, 1);          // NumSimultaneousRTs = 1
   mem.w32(p + 232, 0x03000300); // StretchRectFilterCaps
   // VS20Caps (236..251)
-  mem.w32(p + 236, 1); mem.w32(p + 240, 24); mem.w32(p + 244, 32); mem.w32(p + 248, 0);
+  mem.w32(p + 236, 1); mem.w32(p + 240, 24); mem.w32(p + 244, 32); mem.w32(p + 248, 4);
   // PS20Caps (252..267)
   mem.w32(p + 252, 0x1F); mem.w32(p + 256, 24); mem.w32(p + 260, 32); mem.w32(p + 264, 512);
   mem.w32(p + 272, isPC3 ? 65535 : 512);  // MaxVShaderInstructionsExecuted
@@ -125,6 +126,11 @@ export function registerD3D9(runtime) {
     frames: 0,
     shadersCreated: { vs: 0, ps: 0 },
     texturesCreated: 0,
+    nextBufId: 1,
+  };
+  const markDirty = (bits) => {
+    const dev = d3d.device;
+    if (dev) dev.sharedU32[13] = (dev.sharedU32[13] | bits) >>> 0;
   };
 
   const unbindResourcePtr = (ptr) => {
@@ -229,10 +235,7 @@ export function registerD3D9(runtime) {
       s.dirty = true;
       if (s.ownerTex) {
         s.ownerTex.dirty = true;
-        if (d3d.backend) {
-          if (s.ownerTex._iface === 'IDirect3DCubeTexture9') d3d.backend.uploadCubeTexture(s.ownerTex);
-          else d3d.backend.uploadTexture(s.ownerTex);
-        }
+        markDirty(16);
       }
       return 0;
     }},
@@ -273,7 +276,10 @@ export function registerD3D9(runtime) {
     { name: 'GetLevelCount', nArgs: 0, fn: (s) => s.levels.length },
     { name: 'SetAutoGenFilterType', nArgs: 1, fn: () => 0 },
     { name: 'GetAutoGenFilterType', nArgs: 0, fn: () => 2 },
-    { name: 'GenerateMipSubLevels', nArgs: 0, fn: () => 0 },
+    { name: 'GenerateMipSubLevels', nArgs: 0, fn: (s) => {
+      if (d3d.backend?.generateMipmaps) d3d.backend.generateMipmaps(s);
+      return 0;
+    }},
     { name: 'GetLevelDesc', nArgs: 2, fn: (s) => {
       const lvl = mem.arg(1), p = mem.arg(2);
       const surf = com.get(s.levels[lvl] || s.levels[0]);
@@ -306,8 +312,12 @@ export function registerD3D9(runtime) {
       return 0;
     }},
     { name: 'UnlockRect', nArgs: 1, fn: (s) => {
+      const lvl = mem.arg(1);
+      const sp = s.levels[lvl] || s.levels[0];
+      const surf = sp ? com.get(sp) : null;
+      if (surf) surf.dirty = true;
       s.dirty = true;
-      if (d3d.backend) d3d.backend.uploadTexture(s);
+      markDirty(16);
       return 0;
     }},
     { name: 'AddDirtyRect', nArgs: 1, fn: () => 0 },
@@ -332,7 +342,10 @@ export function registerD3D9(runtime) {
     { name: 'GetLevelCount', nArgs: 0, fn: (s) => s.levelCount },
     { name: 'SetAutoGenFilterType', nArgs: 1, fn: () => 0 },
     { name: 'GetAutoGenFilterType', nArgs: 0, fn: () => 2 },
-    { name: 'GenerateMipSubLevels', nArgs: 0, fn: () => 0 },
+    { name: 'GenerateMipSubLevels', nArgs: 0, fn: (s) => {
+      if (d3d.backend?.generateMipmaps) d3d.backend.generateMipmaps(s);
+      return 0;
+    }},
     { name: 'GetLevelDesc', nArgs: 2, fn: (s) => {
       const lvl = mem.arg(1), p = mem.arg(2);
       const sz = Math.max(1, s.edge >> lvl);
@@ -375,8 +388,12 @@ export function registerD3D9(runtime) {
       return 0;
     }},
     { name: 'UnlockRect', nArgs: 2, fn: (s) => {
+      const face = mem.arg(1), lvl = mem.arg(2);
+      const sp = s.faces.get(`${face}_${lvl}`);
+      const surf = sp ? com.get(sp) : null;
+      if (surf) surf.dirty = true;
       s.dirty = true;
-      if (d3d.backend) d3d.backend.uploadCubeTexture(s);
+      markDirty(16);
       return 0;
     }},
     { name: 'AddDirtyRect', nArgs: 2, fn: () => 0 },
@@ -388,7 +405,7 @@ export function registerD3D9(runtime) {
       unbindResourcePtr(ptr);
       mem.w32(ptr + 4, 0); // clear VB_MAGIC_FAST
       if (s.bufPtr) { mem.heapFree(s.bufPtr); s.bufPtr = 0; }
-      if (s.glBuf) { d3d.backend?.deleteBuffer?.(s.glBuf); s.glBuf = null; }
+      if (s.glBuf) { d3d.backend?.deleteBuffer?.(s.glBuf, s); s.glBuf = null; }
       com.destroyObject(ptr);
     }),
     { name: 'Lock', nArgs: 4, fn: (s) => {
@@ -416,7 +433,7 @@ export function registerD3D9(runtime) {
     ...baseResource((s, ptr) => {
       unbindResourcePtr(ptr);
       if (s.bufPtr) { mem.heapFree(s.bufPtr); s.bufPtr = 0; }
-      if (s.glBuf) { d3d.backend?.deleteBuffer?.(s.glBuf); s.glBuf = null; }
+      if (s.glBuf) { d3d.backend?.deleteBuffer?.(s.glBuf, s); s.glBuf = null; }
       com.destroyObject(ptr);
     }),
     { name: 'Lock', nArgs: 4, fn: (s) => {
@@ -506,17 +523,29 @@ export function registerD3D9(runtime) {
     { name: 'Release', nArgs: 0, fn: (s, ptr) => {
       if (!s) return 0;
       const next = Math.max(0, --s._refCount);
-      if (next === 0) com.destroyObject(ptr);
+      if (next === 0) {
+        if (d3d.backend?.deleteQuery) d3d.backend.deleteQuery(s);
+        com.destroyObject(ptr);
+      }
       return next;
     }},
     { name: 'GetDevice', nArgs: 1, fn: (s) => { mem.w32(mem.arg(1), s.devPtr); return 0; } },
     { name: 'GetType', nArgs: 0, fn: (s) => s.qType },
     { name: 'GetDataSize', nArgs: 0, fn: () => 4 },
-    { name: 'Issue', nArgs: 1, fn: () => 0 },
-    { name: 'GetData', nArgs: 3, fn: () => {
+    { name: 'Issue', nArgs: 1, fn: (s) => {
+      if (s.qType === 9 && d3d.backend?.issueOcclusionQuery) {
+        d3d.backend.issueOcclusionQuery(s, mem.arg(1));
+      }
+      return 0;
+    }},
+    { name: 'GetData', nArgs: 3, fn: (s) => {
       const p = mem.arg(1), sz = mem.arg(2);
-      if (p && sz >= 4) mem.w32(p, 1);
-      return 0; // S_OK (ready)
+      let val = 1;
+      if (s.qType === 9 && d3d.backend?.getOcclusionQueryData) {
+        val = d3d.backend.getOcclusionQueryData(s);
+      }
+      if (p && sz >= 4) mem.w32(p, val >>> 0);
+      return 0; // S_OK (non-stalling)
     }},
   ]);
 
@@ -541,7 +570,7 @@ export function registerD3D9(runtime) {
   M(1, 'AddRef', 0, (s) => ++s._refCount);
   M(2, 'Release', 0, (s) => Math.max(0, --s._refCount));
   M(3, 'TestCooperativeLevel', 0, () => 0);
-  M(4, 'GetAvailableTextureMem', 0, () => 256 * 1024 * 1024);
+  M(4, 'GetAvailableTextureMem', 0, () => (quality === 'pc3' ? 1024 : (quality === 'pc2' ? 512 : 256)) * 1024 * 1024);
   M(5, 'EvictManagedResources', 0, () => 0);
   M(6, 'GetDirect3D', 1, (s) => { mem.w32(mem.arg(1), s.d3dPtr); return 0; });
   M(7, 'GetDeviceCaps', 1, () => { writeD3DCaps9(mem, mem.arg(1), quality); return 0; });
@@ -573,6 +602,7 @@ export function registerD3D9(runtime) {
       s.viewportU32[0] = 0; s.viewportU32[1] = 0; s.viewportU32[2] = w; s.viewportU32[3] = h;
       s.viewportF32[4] = 0; s.viewportF32[5] = 1;
       s.sharedU32[12] = (s.sharedU32[12] + 1) >>> 0;
+      s.sharedU32[13] = 0x1FF;
       s.scissorRect = { l: 0, t: 0, r: w, b: h };
     }
     log(`[D3D9] Reset(${s.width}x${s.height})`);
@@ -581,6 +611,7 @@ export function registerD3D9(runtime) {
   M(17, 'Present', 4, (s) => {
     d3d.frames++;
     if (d3d.backend) d3d.backend.present(s);
+    s.sharedU32[13] |= (1 | 64);
     const lat = runtime.inputLatency;
     if (lat && lat.pendingGameTs > 0) {
       const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -640,7 +671,7 @@ export function registerD3D9(runtime) {
     const len = mem.arg(1), usage = mem.arg(2), fvf = mem.arg(3), pool = mem.arg(4), out = mem.arg(5);
     const bufPtr = mem.heapAlloc(Math.max(16, len), true);
     const ptr = com.createObject('IDirect3DVertexBuffer9', {
-      devPtr, length: len, usage, fvf, pool, bufPtr, dirty: true, resType: 6, glBuf: null,
+      id: d3d.nextBufId++, devPtr, length: len, usage, fvf, pool, bufPtr, dirty: true, resType: 6, glBuf: null,
     }, 32);
     mem.w32(ptr + 4, 0x56423939); // VB_MAGIC_FAST
     mem.w32(ptr + 8, bufPtr >>> 0);
@@ -655,7 +686,7 @@ export function registerD3D9(runtime) {
     const len = mem.arg(1), usage = mem.arg(2), fmt = mem.arg(3), pool = mem.arg(4), out = mem.arg(5);
     const bufPtr = mem.heapAlloc(Math.max(16, len), true);
     const ptr = com.createObject('IDirect3DIndexBuffer9', {
-      devPtr, length: len, usage, format: fmt, pool, bufPtr, dirty: true, resType: 7, glBuf: null,
+      id: d3d.nextBufId++, devPtr, length: len, usage, format: fmt, pool, bufPtr, dirty: true, resType: 7, glBuf: null,
     });
     mem.w32(out, ptr);
     return 0;
@@ -687,6 +718,7 @@ export function registerD3D9(runtime) {
         }
       }
       dst.dirty = true;
+      markDirty(16);
       if (d3d.backend) d3d.backend.uploadTexture(dst);
     }
     return 0;
@@ -698,10 +730,19 @@ export function registerD3D9(runtime) {
     if (d3d.backend && d3d.backend.stretchRect) {
       const readRect = (p) => p ? { l: mem.r32(p), t: mem.r32(p + 4), r: mem.r32(p + 8), b: mem.r32(p + 12) } : null;
       d3d.backend.stretchRect(s, srcPtr, dstPtr, readRect(srcRectPtr), readRect(dstRectPtr));
+      s.sharedU32[13] |= (1 | 64);
     }
     return 0;
   });
-  M(35, 'ColorFill', 3, () => 0);
+  M(35, 'ColorFill', 3, (s) => {
+    const surfPtr = mem.arg(1), rectPtr = mem.arg(2), color = mem.arg(3);
+    if (d3d.backend?.colorFill) {
+      const rect = rectPtr ? { l: mem.ri32(rectPtr), t: mem.ri32(rectPtr + 4), r: mem.ri32(rectPtr + 8), b: mem.ri32(rectPtr + 12) } : null;
+      d3d.backend.colorFill(s, surfPtr, rect, color);
+      s.sharedU32[13] |= (1 | 64);
+    }
+    return 0;
+  });
   M(36, 'CreateOffscreenPlainSurface', 6, (s, devPtr) => {
     const w = mem.arg(1), h = mem.arg(2), fmt = mem.arg(3), pool = mem.arg(4), out = mem.arg(5);
     mem.w32(out, makeSurface(devPtr, w, h, fmt, 0, pool));
@@ -717,6 +758,7 @@ export function registerD3D9(runtime) {
       s.viewportU32[0] = 0; s.viewportU32[1] = 0; s.viewportU32[2] = w; s.viewportU32[3] = h;
       s.viewportF32[4] = 0; s.viewportF32[5] = 1;
       s.sharedU32[12] = (s.sharedU32[12] + 1) >>> 0;
+      s.sharedU32[13] |= (64 | 1);
     }
     return 0;
   });
@@ -726,7 +768,14 @@ export function registerD3D9(runtime) {
     mem.w32(mem.arg(2), rt);
     return 0;
   });
-  M(39, 'SetDepthStencilSurface', 1, (s) => { s.depthStencilPtr = mem.arg(1); return 0; });
+  M(39, 'SetDepthStencilSurface', 1, (s) => {
+    const ds = mem.arg(1) >>> 0;
+    if (s.depthStencilPtr !== ds) {
+      s.depthStencilPtr = ds;
+      s.sharedU32[13] |= 64;
+    }
+    return 0;
+  });
   M(40, 'GetDepthStencilSurface', 1, (s) => {
     if (s.depthStencilPtr && com.get(s.depthStencilPtr)) com.get(s.depthStencilPtr)._refCount++;
     mem.w32(mem.arg(1), s.depthStencilPtr);
@@ -737,6 +786,7 @@ export function registerD3D9(runtime) {
   M(43, 'Clear', 6, (s) => {
     const flags = mem.arg(3), color = mem.arg(4), z = mem.argF32(5), stencil = mem.arg(6);
     if (d3d.backend) d3d.backend.clear(s, flags, color, z, stencil);
+    s.sharedU32[13] |= (1 | 64);
     return 0;
   });
   function transformSlot(type) {
@@ -753,6 +803,7 @@ export function registerD3D9(runtime) {
       const base = slot * 16;
       for (let i = 0; i < 16; i++) s.transformsF32[base + i] = mem.rf32(matPtr + i * 4);
       s.sharedU32[8] |= (1 << slot);
+      s.sharedU32[13] |= 256;
     } else {
       const m = new Float32Array(16);
       for (let i = 0; i < 16; i++) m[i] = mem.rf32(matPtr + i * 4);
@@ -782,6 +833,7 @@ export function registerD3D9(runtime) {
     s.viewportF32[4] = mem.rf32(p + 16);
     s.viewportF32[5] = mem.rf32(p + 20);
     s.sharedU32[12] = (s.sharedU32[12] + 1) >>> 0;
+    s.sharedU32[13] |= 64;
     return 0;
   });
   M(48, 'GetViewport', 1, (s) => {
@@ -803,6 +855,7 @@ export function registerD3D9(runtime) {
     const st = mem.arg(1), val = mem.arg(2);
     if (st < 256) s.renderStates[st] = val >>> 0;
     else s.renderStatesExtra.set(st, val >>> 0);
+    s.sharedU32[13] |= ((st === 15 || st === 25) ? 3 : 1);
     return 0;
   });
   M(58, 'GetRenderState', 2, (s) => {
@@ -817,7 +870,14 @@ export function registerD3D9(runtime) {
   M(62, 'SetClipStatus', 1, () => 0);
   M(63, 'GetClipStatus', 1, () => 0);
   M(64, 'GetTexture', 2, (s) => { mem.w32(mem.arg(2), s.textures[mem.arg(1) & 15] || 0); return 0; });
-  M(65, 'SetTexture', 2, (s) => { s.textures[mem.arg(1) & 15] = mem.arg(2) >>> 0; return 0; });
+  M(65, 'SetTexture', 2, (s) => {
+    const stage = mem.arg(1);
+    const val = mem.arg(2) >>> 0;
+    if (stage < 16) {
+      if (s.textures[stage] !== val) { s.textures[stage] = val; s.sharedU32[13] |= 16; }
+    }
+    return 0;
+  });
   M(66, 'GetTextureStageState', 3, (s) => {
     const st = mem.arg(1), ty = mem.arg(2);
     const v = (st < 8 && ty < 32) ? s.texStageStates[(st << 5) | ty] : (s.texStageStatesExtra.get(`${st}_${ty}`) || 0);
@@ -828,6 +888,7 @@ export function registerD3D9(runtime) {
     const st = mem.arg(1), ty = mem.arg(2), val = mem.arg(3);
     if (st < 8 && ty < 32) s.texStageStates[(st << 5) | ty] = val >>> 0;
     else s.texStageStatesExtra.set(`${st}_${ty}`, val >>> 0);
+    s.sharedU32[13] |= (2 | 256);
     return 0;
   });
   M(68, 'GetSamplerState', 3, (s) => {
@@ -840,6 +901,7 @@ export function registerD3D9(runtime) {
     const stage = mem.arg(1), type = mem.arg(2), val = mem.arg(3);
     if (stage < 16 && type < 16) s.samplerStates[(stage << 4) | type] = val >>> 0;
     else s.samplerStatesExtra.set(`${stage}_${type}`, val >>> 0);
+    s.sharedU32[13] |= 32;
     return 0;
   });
   M(70, 'ValidateDevice', 1, () => { if (mem.arg(1)) mem.w32(mem.arg(1), 1); return 0; });
@@ -850,6 +912,7 @@ export function registerD3D9(runtime) {
   M(75, 'SetScissorRect', 1, (s) => {
     const p = mem.arg(1);
     s.scissorRect = { l: mem.ri32(p), t: mem.ri32(p + 4), r: mem.ri32(p + 8), b: mem.ri32(p + 12) };
+    s.sharedU32[13] |= 1;
     return 0;
   });
   M(76, 'GetScissorRect', 1, () => 0);
@@ -898,9 +961,9 @@ export function registerD3D9(runtime) {
     mem.w32(out, ptr);
     return 0;
   });
-  M(87, 'SetVertexDeclaration', 1, (s) => { s.vdeclPtr = mem.arg(1); s.fvf = 0; return 0; });
+  M(87, 'SetVertexDeclaration', 1, (s) => { s.vdeclPtr = mem.arg(1); s.fvf = 0; s.sharedU32[13] |= 128; return 0; });
   M(88, 'GetVertexDeclaration', 1, (s) => { mem.w32(mem.arg(1), s.vdeclPtr); return 0; });
-  M(89, 'SetFVF', 1, (s) => { s.fvf = mem.arg(1); s.vdeclPtr = 0; return 0; });
+  M(89, 'SetFVF', 1, (s) => { s.fvf = mem.arg(1); s.vdeclPtr = 0; s.sharedU32[13] |= 128; return 0; });
   M(90, 'GetFVF', 1, (s) => { mem.w32(mem.arg(1), s.fvf); return 0; });
 
   // Vertex Shaders & Constants
@@ -912,13 +975,13 @@ export function registerD3D9(runtime) {
     mem.w32(mem.arg(2), ptr);
     return 0;
   });
-  M(92, 'SetVertexShader', 1, (s) => { s.vsPtr = mem.arg(1); return 0; });
+  M(92, 'SetVertexShader', 1, (s) => { s.vsPtr = mem.arg(1); s.sharedU32[13] |= 2; return 0; });
   M(93, 'GetVertexShader', 1, (s) => { mem.w32(mem.arg(1), s.vsPtr); return 0; });
   M(94, 'SetVertexShaderConstantF', 3, (s) => {
     const start = mem.arg(1), dataPtr = mem.arg(2), count = mem.arg(3);
     const n = Math.min(count * 4, s.vsConstF.length - start * 4);
     for (let i = 0; i < n; i++) s.vsConstF[start * 4 + i] = mem.rf32(dataPtr + i * 4);
-    if (n > 0) s.sharedU32[6] = (s.sharedU32[6] + 1) >>> 0;
+    if (n > 0) { s.sharedU32[6] = (s.sharedU32[6] + 1) >>> 0; s.sharedU32[13] |= 4; }
     return 0;
   });
   M(95, 'GetVertexShaderConstantF', 3, (s) => {
@@ -933,6 +996,7 @@ export function registerD3D9(runtime) {
       for (let k = 0; k < 4; k++) s.vsConstI[b + k] = mem.r32(ptr + (i * 4 + k) * 4) | 0;
     }
     s.sharedU32[9] = (s.sharedU32[9] + 1) >>> 0;
+    s.sharedU32[13] |= 256;
     return 0;
   });
   M(97, 'GetVertexShaderConstantI', 3, (s) => {
@@ -947,6 +1011,7 @@ export function registerD3D9(runtime) {
     const start = mem.arg(1), ptr = mem.arg(2), cnt = mem.arg(3);
     for (let i = 0; i < cnt && start + i < 16; i++) s.vsConstB[start + i] = mem.r32(ptr + i * 4) ? 1 : 0;
     s.sharedU32[10] = (s.sharedU32[10] + 1) >>> 0;
+    s.sharedU32[13] |= 256;
     return 0;
   });
   M(99, 'GetVertexShaderConstantB', 3, (s) => {
@@ -961,6 +1026,7 @@ export function registerD3D9(runtime) {
     s.streamsU32[o] = mem.arg(2) >>> 0;
     s.streamsU32[o + 1] = mem.arg(3) >>> 0;
     s.streamsU32[o + 2] = mem.arg(4) >>> 0;
+    s.sharedU32[13] |= 128;
     return 0;
   });
   M(101, 'GetStreamSource', 4, (s) => {
@@ -972,7 +1038,7 @@ export function registerD3D9(runtime) {
   });
   M(102, 'SetStreamSourceFreq', 2, () => 0);
   M(103, 'GetStreamSourceFreq', 2, () => 0);
-  M(104, 'SetIndices', 1, (s) => { s.ibPtr = mem.arg(1); return 0; });
+  M(104, 'SetIndices', 1, (s) => { s.ibPtr = mem.arg(1); s.sharedU32[13] |= 128; return 0; });
   M(105, 'GetIndices', 1, (s) => { mem.w32(mem.arg(1), s.ibPtr); return 0; });
 
   // Pixel Shaders & Constants
@@ -984,13 +1050,13 @@ export function registerD3D9(runtime) {
     mem.w32(mem.arg(2), ptr);
     return 0;
   });
-  M(107, 'SetPixelShader', 1, (s) => { s.psPtr = mem.arg(1); return 0; });
+  M(107, 'SetPixelShader', 1, (s) => { s.psPtr = mem.arg(1); s.sharedU32[13] |= 2; return 0; });
   M(108, 'GetPixelShader', 1, (s) => { mem.w32(mem.arg(1), s.psPtr); return 0; });
   M(109, 'SetPixelShaderConstantF', 3, (s) => {
     const start = mem.arg(1), dataPtr = mem.arg(2), count = mem.arg(3);
     const n = Math.min(count * 4, s.psConstF.length - start * 4);
     for (let i = 0; i < n; i++) s.psConstF[start * 4 + i] = mem.rf32(dataPtr + i * 4);
-    if (n > 0) s.sharedU32[7] = (s.sharedU32[7] + 1) >>> 0;
+    if (n > 0) { s.sharedU32[7] = (s.sharedU32[7] + 1) >>> 0; s.sharedU32[13] |= 8; }
     return 0;
   });
   M(110, 'GetPixelShaderConstantF', 3, (s) => {
@@ -998,12 +1064,29 @@ export function registerD3D9(runtime) {
     for (let i = 0; i < count * 4; i++) mem.wf32(out + i * 4, s.psConstF[start * 4 + i] || 0);
     return 0;
   });
-  M(111, 'SetPixelShaderConstantI', 3, () => 0);
-  M(112, 'GetPixelShaderConstantI', 3, () => 0);
+  M(111, 'SetPixelShaderConstantI', 3, (s) => {
+    const start = mem.arg(1), ptr = mem.arg(2), cnt = mem.arg(3);
+    for (let i = 0; i < cnt && start + i < 16; i++) {
+      const b = (start + i) * 4;
+      for (let k = 0; k < 4; k++) s.psConstI[b + k] = mem.r32(ptr + (i * 4 + k) * 4) | 0;
+    }
+    s.psConstIVer = (s.psConstIVer + 1) >>> 0;
+    s.sharedU32[13] |= 256;
+    return 0;
+  });
+  M(112, 'GetPixelShaderConstantI', 3, (s) => {
+    const start = mem.arg(1), out = mem.arg(2), cnt = mem.arg(3);
+    for (let i = 0; i < cnt && start + i < 16; i++) {
+      const b = (start + i) * 4;
+      for (let k = 0; k < 4; k++) mem.w32(out + (i * 4 + k) * 4, s.psConstI[b + k]);
+    }
+    return 0;
+  });
   M(113, 'SetPixelShaderConstantB', 3, (s) => {
     const start = mem.arg(1), ptr = mem.arg(2), cnt = mem.arg(3);
     for (let i = 0; i < cnt && start + i < 16; i++) s.psConstB[start + i] = mem.r32(ptr + i * 4) ? 1 : 0;
     s.sharedU32[11] = (s.sharedU32[11] + 1) >>> 0;
+    s.sharedU32[13] |= 256;
     return 0;
   });
   M(114, 'GetPixelShaderConstantB', 3, (s) => {
@@ -1016,7 +1099,11 @@ export function registerD3D9(runtime) {
   M(117, 'DeletePatch', 1, () => 0);
   M(118, 'CreateQuery', 2, (s, devPtr) => {
     const qType = mem.arg(1), out = mem.arg(2);
-    if (out) mem.w32(out, com.createObject('IDirect3DQuery9', { devPtr, qType }));
+    if (out) {
+      const ptr = com.createObject('IDirect3DQuery9', { devPtr, qType, glQuery: null, lastVal: 1, active: false, pending: false }, 16);
+      mem.w32(ptr + 4, qType >>> 0); // Stamp qType so WASM HLE routes OCCLUSION (9) to WebGL2!
+      mem.w32(out, ptr);
+    }
     return 0;
   });
 
@@ -1030,20 +1117,21 @@ export function registerD3D9(runtime) {
     pc3: { name: 'NVIDIA GeForce 9800 GX2 (WebGL2 WASM)',  vendor: 0x10DE, device: 0x0604 }, // PArith20 = 3890.00 -> PC3 Ultra
   };
   const gpu = gpuPresets[quality] || gpuPresets.pc2;
-  const d3dModes = [
+  const rw = (runtime.width || 1280) & ~1, rh = (runtime.height || 720) & ~1;
+  // Expose the exact requested resolution first so TmForever.exe ALWAYS selects it without falling back
+  const d3dModes = [[rw, rh]];
+  for (const m of [
     [640, 480], [800, 600], [1024, 768],
     [1280, 720], [1280, 800], [1280, 960], [1280, 1024],
-    [1366, 768], [1440, 900], [1440, 932], [1470, 956],
-    [1512, 945], [1512, 982],
-    [1600, 900], [1600, 1200], [1680, 1050],
-    [1710, 1107], [1728, 1117], [1792, 1120], [1800, 1169],
+    [1366, 768], [1440, 900], [1512, 946],
+    [1600, 900], [1600, 1200], [1680, 1050], [1728, 1080],
     [1920, 1080], [1920, 1200],
     [2560, 1080], [2560, 1440], [2560, 1600],
-    [3440, 1440], [3840, 2160],
-  ];
-  const rw = runtime.width || 1280, rh = runtime.height || 720;
-  if (!d3dModes.some(([w, h]) => w === rw && h === rh)) {
-    d3dModes.push([rw, rh]);
+    [2880, 1800], [3024, 1890], [3440, 1440], [3456, 2160], [3840, 2160],
+  ]) {
+    if (m[0] <= rw && m[1] <= rh && !(m[0] === rw && m[1] === rh)) {
+      d3dModes.push(m);
+    }
   }
   com.defineInterface('IDirect3D9', [
     { name: 'QueryInterface', nArgs: 2, fn: (_, p) => { mem.w32(mem.arg(2), p); return 0; } },
@@ -1081,14 +1169,21 @@ export function registerD3D9(runtime) {
     { name: 'CheckDeviceType', nArgs: 5, fn: () => 0 },
     { name: 'CheckDeviceFormat', nArgs: 6, fn: () => {
       const usage = mem.arg(4), rtype = mem.arg(5), fmt = mem.arg(6);
-      // Reject hardware depth-stencil shadow map textures (D3DUSAGE_DEPTHSTENCIL on RTYPE_TEXTURE)
-      // and special vendor shadow-map FourCCs so TMNF uses clean baked lightmaps & fast rendering
-      if ((usage & 2) && (rtype === 3 || rtype === 5)) return 0x8876086A; // D3DERR_NOTAVAILABLE
-      if ((rtype === 3 || rtype === 5) && (fmt === 70 || fmt === 71 || fmt === 73 || fmt === 75 || fmt === 77 || fmt === 79 || fmt === 80)) {
+      // Reject volume textures (not implemented)
+      if (rtype === 4) return 0x8876086A;
+      // Reject vendor-specific depth FourCCs (INTZ/DF16/DF24/RAWZ) so TMNF uses clean NVIDIA D24S8 PCF hardware shadow maps!
+      if (fmt === 0x5A544E49 || fmt === 0x36314644 || fmt === 0x34324644 || fmt === 0x5A574152) {
         return 0x8876086A;
       }
-      if (fmt === 0x5A544E49 || fmt === 0x36314644 || fmt === 0x34324644 || fmt === 0x5A574152 || fmt === 0x4C4C554E) {
+      // Allow D3DUSAGE_DEPTHSTENCIL textures for D24S8 (75), D24X8 (77), D16 (80) on 2D textures (native WebGL2 PCF shadows!)
+      if ((usage & 2) && rtype === 3) {
+        if (fmt === 75 || fmt === 77 || fmt === 80) return 0;
         return 0x8876086A;
+      }
+      if ((usage & 2) && rtype === 5) return 0x8876086A;
+      // Floating-point render targets require EXT_color_buffer_float / half_float
+      if ((usage & 1) && (fmt >= 111 && fmt <= 116)) {
+        if (d3d.backend && !d3d.backend.supportsFloatRT) return 0x8876086A;
       }
       return 0;
     }},
@@ -1124,10 +1219,21 @@ export function registerD3D9(runtime) {
       // Default D3D9 render states & viewport
       renderStates[7] = 1;
       renderStates[14] = 1;
-      renderStates[22] = 3;
-      renderStates[23] = 4;
-      renderStates[60] = 0xFFFFFFFF;
-      renderStates[168] = 0xF;
+      renderStates[19] = 2; // D3DBLEND_ONE
+      renderStates[20] = 1; // D3DBLEND_ZERO
+      renderStates[22] = 3; // D3DCULL_CCW
+      renderStates[23] = 4; // D3DCMP_LESSEQUAL
+      renderStates[25] = 8; // D3DRS_ALPHAFUNC = D3DCMP_ALWAYS
+      renderStates[56] = 8; // D3DRS_STENCILFUNC = D3DCMP_ALWAYS
+      renderStates[58] = 0xFFFFFFFF; // STENCILMASK
+      renderStates[59] = 0xFFFFFFFF; // STENCILWRITEMASK
+      renderStates[60] = 0xFFFFFFFF; // TEXTUREFACTOR
+      renderStates[168] = 0xF;       // COLORWRITEENABLE
+      renderStates[171] = 1;         // D3DBLENDOP_ADD
+      renderStates[193] = 0xFFFFFFFF;// BLENDFACTOR
+      renderStates[207] = 2;         // SRCBLENDALPHA = ONE
+      renderStates[208] = 1;         // DESTBLENDALPHA = ZERO
+      renderStates[209] = 1;         // BLENDOPALPHA = ADD
       viewportU32[0] = 0; viewportU32[1] = 0; viewportU32[2] = w; viewportU32[3] = h;
       viewportF32[4] = 0; viewportF32[5] = 1;
       sharedU32[6] = 1;  // vsConstVer
@@ -1136,6 +1242,7 @@ export function registerD3D9(runtime) {
       sharedU32[10] = 1; // vsConstBVer
       sharedU32[11] = 1; // psConstBVer
       sharedU32[12] = 1; // viewportVer
+      sharedU32[13] = 0x1FF; // all state groups dirty initially
       const devState = {
         d3dPtr, hwnd, width: w, height: h,
         renderTargets: [0, 0, 0, 0],
@@ -1178,6 +1285,8 @@ export function registerD3D9(runtime) {
         psConstF,
         vsConstI,
         vsConstB,
+        psConstI: new Int32Array(16 * 4),
+        psConstIVer: 1,
         psConstB,
       };
       const devPtr = com.createObject('IDirect3DDevice9', devState);
@@ -1226,7 +1335,7 @@ export function registerD3D9(runtime) {
     }
     if (surf.ownerTex) {
       surf.ownerTex.dirty = true;
-      if (d3d.backend) d3d.backend.uploadTexture(surf.ownerTex);
+      markDirty(16);
     }
   }
 
@@ -1261,18 +1370,27 @@ export function registerD3D9(runtime) {
   }, 8);
 
   thunks.register('d3dx9_30.dll', 'D3DXFilterTexture', () => {
-    // (pBaseTexture, pPalette, SrcLevel, Filter)
+    // (pBaseTexture, pPalette, SrcLevel, Filter) — progressive 2x2 box-filter mipmap chain!
     const tex = com.get(mem.arg(0));
     if (tex && tex.levels && tex.levels.length > 1) {
       const baseSurf = com.get(tex.levels[0]);
-      const baseRgba = baseSurf?.rgba || (baseSurf?.bufPtr ? decodeSurfaceToRGBA(mem.u8, baseSurf.bufPtr, baseSurf.width, baseSurf.height, baseSurf.pitch, baseSurf.format) : null);
-      if (baseRgba) {
+      let prevRgba = baseSurf?.rgba || (baseSurf?.bufPtr ? decodeSurfaceToRGBA(mem.u8, baseSurf.bufPtr, baseSurf.width, baseSurf.height, baseSurf.pitch, baseSurf.format) : null);
+      let prevW = baseSurf?.width || 0;
+      let prevH = baseSurf?.height || 0;
+      if (prevRgba) {
         for (let i = 1; i < tex.levels.length; i++) {
           const s = com.get(tex.levels[i]);
-          if (s) s.rgba = resampleRGBA(baseRgba, baseSurf.width, baseSurf.height, s.width, s.height);
+          if (s) {
+            const nextRgba = resampleRGBA(prevRgba, prevW, prevH, s.width, s.height);
+            s.rgba = nextRgba;
+            s.dirty = true;
+            prevRgba = nextRgba;
+            prevW = s.width;
+            prevH = s.height;
+          }
         }
         tex.dirty = true;
-        if (d3d.backend) d3d.backend.uploadTexture(tex);
+        markDirty(16);
       }
     }
     mem.retStdcall(0, 4);

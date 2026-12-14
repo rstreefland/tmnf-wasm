@@ -303,11 +303,11 @@ export class TmWasmRuntime {
     if (!entry) {
       throw new Error(`Invalid thunk ID ${id} at EIP=0x${this.mem.eip.toString(16)}`);
     }
-    const key = entry._key || (entry._key = `${entry.dll}!${entry.name}`);
-    this.thunkHitCounts.set(key, (this.thunkHitCounts.get(key) || 0) + 1);
+    entry.hits = (entry.hits || 0) + 1;
     if (entry.fn) {
       entry.fn();
     } else {
+      const key = entry._key || (entry._key = `${entry.dll}!${entry.name}`);
       if (!this.unimplementedThunks.has(key)) {
         this.unimplementedThunks.add(key);
         const caller = this.mem.r32(this.mem.esp);

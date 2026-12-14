@@ -29,11 +29,18 @@ const L_T0 = 17;   // i32 scratch
 const L_T1 = 18;   // i32 scratch
 const L_T2 = 19;   // i32 scratch
 const L_T3 = 20;   // i32 scratch
-const L_T64 = 21;  // i64 scratch
-const L_F0 = 22;   // f64 scratch
-const L_F1 = 23;   // f64 scratch
-const L_S0 = 24;   // f32 scratch
-const L_S1 = 25;   // f32 scratch
+const L_INSN_DELTA = 21; // i32 deferred instruction count accumulator
+const L_T64 = 22;  // i64 scratch
+const L_F0 = 23;   // f64 scratch
+const L_F1 = 24;   // f64 scratch
+const L_VF0 = 25;  // f64[8] basic-block virtual x87 stack (25..32)
+const L_S0 = 33;   // f32 scratch
+const L_S1 = 34;   // f32 scratch
+
+// Fixed shared linear-memory JIT hash table (matches src/wasm/x86_jit_rt.h)
+const JIT_HT_SHIFT = 15;          // 32 - 17 (JIT_HT_BITS = 17)
+const JIT_KEYS_ADDR = 0x01A00000;
+const JIT_SLOTS_ADDR = 0x01A80000;
 
 // CpuState byte offsets (matching src/wasm/x86_core.h)
 const OFF_GPR = 0;         // gpr[0..7] at 0..28
@@ -298,7 +305,7 @@ function decodeInsn(u8, pc, memLimit) {
 
   // ---- Single-byte opcodes ----
   // ALU r/m, r / r, r/m / al|eax, imm (0x00..0x3D)
-  if ((op & 0xC4) === 0x00 && (op & 7) <= 5) {
+  if ((op & 0xC0) === 0x00 && (op & 7) <= 5) {
     const sub = op & 7;
     if (sub <= 3) {
       insn.modrm = decodeModRM(u8, p);
@@ -399,7 +406,7 @@ function decodeInsn(u8, pc, memLimit) {
   if (op === 0x99) return done(op16 ? 'fallback' : 'cdq', p);
   // SAHF / LAHF (0x9E / 0x9F)
   if (op === 0x9E) return done('sahf', p);
-  if (op === 0x9F) return done('fallback', p);
+  if (op === 0x9F) return done('lahf', p);
   // MOV AL/EAX, moffs / MOV moffs, AL/EAX (0xA0..0xA3)
   if (op >= 0xA0 && op <= 0xA3) {
     insn.imm = readU32(u8, p); p += 4;
@@ -589,6 +596,8 @@ function insnFlagUseDef(ins) {
       return ins.op <= 0xD1 ? { use: 0, def: F_ALL } : { use: F_ALL, def: 0 };
     case 'sahf':
       return { use: 0, def: F_CF | F_PF | F_ZF | F_SF };
+    case 'lahf':
+      return { use: F_CF | F_PF | F_ZF | F_SF, def: 0 };
     case 'flag_op':
       return (ins.op === 0xF8 || ins.op === 0xF9) ? { use: 0, def: F_CF } : { use: 0, def: 0 };
     case 'bitscan':
@@ -644,8 +653,16 @@ function computeFlagLiveness(cfg) {
     const s = [];
     if (!last) {
       exitsBlock[bi] = 1;
-    } else if (last.kind === 'ret' || last.kind === 'jmp_rm' || last.kind === 'hle') {
+    } else if (last.kind === 'ret' || last.kind === 'hle') {
       exitsBlock[bi] = 1;
+    } else if (last.kind === 'jmp_rm') {
+      exitsBlock[bi] = 1;
+      if (last.jumpTable) {
+        for (const t of last.jumpTable.targets) {
+          const ti = cfg.blockIndexByPc.get(t);
+          if (ti !== undefined) s.push(ti);
+        }
+      }
     } else if (last.kind === 'jmp_rel') {
       const ti = cfg.blockIndexByPc.get(last.target);
       if (ti !== undefined) s.push(ti);
@@ -704,12 +721,13 @@ function computeFlagLiveness(cfg) {
 }
 
 // ---- CFG Discovery ----
-// Discovers basic blocks reachable from entryEip within [minAddr, maxAddr).
+// Discovers basic blocks reachable from entryEip within [minAddr, maxAddr),
+// including MSVC switch jump tables (jmp dword ptr [reg*4 + disp32]).
 function discoverCFG(u8, entryEip, memLimit, maxEndAddr = 0) {
-  const MAX_INSNS = 2400;
-  const MAX_BLOCKS = 512;
+  const MAX_INSNS = 8192;
+  const MAX_BLOCKS = 1024;
   const spanMin = entryEip;
-  const spanMax = maxEndAddr > entryEip ? Math.min(maxEndAddr, entryEip + 16384) : (entryEip + 8192);
+  const spanMax = maxEndAddr > entryEip ? Math.min(maxEndAddr, entryEip + 32768) : (entryEip + 12288);
 
   // First pass: decode all reachable instructions from entryEip
   const insnByPc = new Map();
@@ -726,7 +744,30 @@ function discoverCFG(u8, entryEip, memLimit, maxEndAddr = 0) {
       insnByPc.set(pc, insn);
       totalInsns++;
 
-      if (insn.kind === 'ret' || insn.kind === 'jmp_rm' || insn.kind === 'hle') {
+      if (insn.kind === 'ret' || insn.kind === 'hle') {
+        break;
+      }
+      if (insn.kind === 'jmp_rm') {
+        // Detect MSVC switch jump table: FF 24 <sib scale=4 base=none> <disp32>
+        const m = insn.modrm;
+        if (m && !m.isReg && m.base < 0 && m.index >= 0 && m.scale === 2 && !insn.seg) {
+          const tblAddr = m.disp >>> 0;
+          if (tblAddr >= 0x00401000 && tblAddr + 8 <= memLimit && tblAddr < 0x00D00000) {
+            const targets = [];
+            for (let ti = 0; ti < 256 && tblAddr + ti * 4 + 4 <= memLimit; ti++) {
+              const t = readU32(u8, tblAddr + ti * 4);
+              if (t >= spanMin && t < spanMax) targets.push(t);
+              else break;
+            }
+            if (targets.length >= 2) {
+              insn.jumpTable = { reg: m.index, tblAddr, targets };
+              for (const t of targets) {
+                blockLeaders.add(t);
+                if (!insnByPc.has(t)) queue.push(t);
+              }
+            }
+          }
+        }
         break;
       }
       if (insn.kind === 'jmp_rel') {
@@ -817,16 +858,27 @@ class WasmFuncEmitter {
     this.multiBlock = cfg.blocks.length > 1;
     this.depthToDispatch = 0;
     this.depthToExit = 0;
+    this.vFpu = []; // compile-time virtual x87 stack of WASM f64 locals (L_VF0..L_VF7)
   }
 
   _lookupHle(addr) {
     if (this.hleMap) {
       const id = this.hleMap.get(addr);
-      if (id !== undefined) return id;
+      if (id !== undefined) return { id, fallEip: (addr + 3) >>> 0 };
     }
-    if (this.u8 && addr >= 0x400000 && addr + 2 < this.u8.length &&
-        this.u8[addr] === 0x0F && this.u8[addr + 1] === 0x3F) {
-      return this.u8[addr + 2];
+    if (this.u8 && addr >= 0x400000 && addr + 2 < this.u8.length) {
+      if (this.u8[addr] === 0x0F && this.u8[addr + 1] === 0x3F) {
+        return { id: this.u8[addr + 2], fallEip: (addr + 3) >>> 0 };
+      }
+      // Recognize 5-byte trampoline E9 rel32 -> 0F 3F <id> in HLE stub area (0x01910000..0x01914000)
+      if (this.u8[addr] === 0xE9 && addr + 5 <= this.u8.length) {
+        const rel = (this.u8[addr + 1] | (this.u8[addr + 2] << 8) | (this.u8[addr + 3] << 16) | (this.u8[addr + 4] << 24)) | 0;
+        const stub = (addr + 5 + rel) >>> 0;
+        if (stub >= 0x01910000 && stub + 3 < 0x01914000 &&
+            this.u8[stub] === 0x0F && this.u8[stub + 1] === 0x3F) {
+          return { id: this.u8[stub + 2], fallEip: (stub + 3) >>> 0 };
+        }
+      }
     }
     return undefined;
   }
@@ -878,8 +930,9 @@ class WasmFuncEmitter {
     }
   }
 
-  // Sync GPRs + modified flags out to CpuState
+  // Sync GPRs + modified flags + pending insn delta out to CpuState
   emitSyncOut(flagMask = this.cfg.writtenFlags) {
+    this.emitFlushInsnCount();
     for (let r = 0; r < 8; r++) {
       this.getL(L_C); this.getL(L_EAX + r); this.store32(OFF_GPR + r * 4);
     }
@@ -903,14 +956,23 @@ class WasmFuncEmitter {
 
   emitAddInsnCount(n) {
     if (n <= 0) return;
-    this.getL(L_C);
-    this.getL(L_C); this.load64(OFF_INSN_COUNT);
-    this.i64c(n); this.op(0x7C); // i64.add
-    this.store64(OFF_INSN_COUNT);
-    this.getL(L_C);
-    this.getL(L_C); this.load64(OFF_TSC);
-    this.i64c(n * 4); this.op(0x7C);
-    this.store64(OFF_TSC);
+    this.getL(L_INSN_DELTA); this.i32c(n); this.op(0x6A); this.setL(L_INSN_DELTA);
+  }
+
+  emitFlushInsnCount() {
+    this.getL(L_INSN_DELTA);
+    this.ifOp();
+      this.getL(L_INSN_DELTA); this.op(0xAD); this.setL(L_T64); // i64.extend_i32_u
+      this.getL(L_C);
+      this.getL(L_C); this.load64(OFF_INSN_COUNT);
+      this.getL(L_T64); this.op(0x7C); // i64.add
+      this.store64(OFF_INSN_COUNT);
+      this.getL(L_C);
+      this.getL(L_C); this.load64(OFF_TSC);
+      this.getL(L_T64); this.i64c(2); this.op(0x86); this.op(0x7C); // (delta << 2) + tsc
+      this.store64(OFF_TSC);
+      this.i32c(0); this.setL(L_INSN_DELTA);
+    this.end();
   }
 
   emitExitWithEip(eip) {
@@ -1176,28 +1238,71 @@ class WasmFuncEmitter {
     this.getL(L_EAX + 4); this.i32c(4); this.op(0x6A); this.setL(L_EAX + 4);
   }
 
-  // x87 FPU stack helpers (matches src/wasm/x86_fpu.h bit-for-bit)
-  emitFpuSlotAddr(i) {
-    // returns c + OFF_FPU_ST + (((c->fpu_top + i) & 7) << 3)
+  // x87 FPU stack helpers with basic-block virtual f64 register stack (matches src/wasm/x86_fpu.h bit-for-bit!)
+  // Invariant: ST(0..k-1) live in WASM f64 locals vFpu[k-1..0]; ST(k+j) live in c->fpu_st[(c->fpu_top + j) & 7].
+  emitFpuMemSlotAddr(memIdx) {
     this.getL(L_C);
     this.getL(L_C); this.load32(OFF_FPU_TOP);
-    if (i !== 0) { this.i32c(i); this.op(0x6A); }
+    if (memIdx !== 0) { this.i32c(memIdx); this.op(0x6A); }
     this.i32c(7); this.op(0x71);
     this.i32c(3); this.op(0x74);
     this.op(0x6A);
   }
-  emitFpuGet(i) { this.emitFpuSlotAddr(i); this.loadF64(OFF_FPU_ST); }
-  emitFpuSetFromF0(i) { this.emitFpuSlotAddr(i); this.getL(L_F0); this.storeF64(OFF_FPU_ST); }
+  emitFlushVFpu() {
+    const k = this.vFpu.length;
+    if (k === 0) return;
+    // Load c->fpu_top into L_T2, push vFpu[0..k-1] in order, store updated c->fpu_top
+    this.getL(L_C); this.load32(OFF_FPU_TOP); this.setL(L_T2);
+    for (let i = 0; i < k; i++) {
+      this.getL(L_T2); this.i32c(1); this.op(0x6B); this.i32c(7); this.op(0x71); this.teeL(L_T2);
+      this.i32c(3); this.op(0x74); this.getL(L_C); this.op(0x6A);
+      this.getL(this.vFpu[i]); this.storeF64(OFF_FPU_ST);
+    }
+    this.getL(L_C); this.getL(L_T2); this.store32(OFF_FPU_TOP);
+    this.vFpu.length = 0;
+  }
+  _allocVFpuLocal() {
+    for (let j = 0; j < 8; j++) {
+      const loc = L_VF0 + j;
+      if (!this.vFpu.includes(loc)) return loc;
+    }
+    this.emitFlushVFpu();
+    return L_VF0;
+  }
+  emitFpuGet(i) {
+    const k = this.vFpu.length;
+    if (i < k) {
+      this.getL(this.vFpu[k - 1 - i]);
+    } else {
+      this.emitFpuMemSlotAddr(i - k);
+      this.loadF64(OFF_FPU_ST);
+    }
+  }
+  emitFpuSetFromF0(i) {
+    const k = this.vFpu.length;
+    if (i < k) {
+      this.getL(L_F0);
+      this.setL(this.vFpu[k - 1 - i]);
+    } else {
+      this.emitFpuMemSlotAddr(i - k);
+      this.getL(L_F0);
+      this.storeF64(OFF_FPU_ST);
+    }
+  }
   emitFpuPushF0() {
-    this.getL(L_C);
-    this.getL(L_C); this.load32(OFF_FPU_TOP); this.i32c(1); this.op(0x6B); this.i32c(7); this.op(0x71);
-    this.store32(OFF_FPU_TOP);
-    this.emitFpuSetFromF0(0);
+    if (this.vFpu.length >= 8) this.emitFlushVFpu();
+    const loc = this._allocVFpuLocal();
+    this.getL(L_F0); this.setL(loc);
+    this.vFpu.push(loc);
   }
   emitFpuPop() {
-    this.getL(L_C);
-    this.getL(L_C); this.load32(OFF_FPU_TOP); this.i32c(1); this.op(0x6A); this.i32c(7); this.op(0x71);
-    this.store32(OFF_FPU_TOP);
+    if (this.vFpu.length > 0) {
+      this.vFpu.pop();
+    } else {
+      this.getL(L_C);
+      this.getL(L_C); this.load32(OFF_FPU_TOP); this.i32c(1); this.op(0x6A); this.i32c(7); this.op(0x71);
+      this.store32(OFF_FPU_TOP);
+    }
   }
   // Set fpu_sw condition codes for comparing L_F0 vs L_F1
   emitFpuCmpCC() {
@@ -1248,8 +1353,9 @@ class WasmFuncEmitter {
     this.setL(dstLoc);
   }
 
-  // Fallback for one single instruction: sync out, set eip, call step_one, verify stop/eip, sync in
+  // Fallback for one single instruction: flush virtual FPU, sync out, set eip, call step_one, verify stop/eip, sync in
   emitStepOneFallback(insn) {
+    this.emitFlushVFpu();
     this.emitSyncOut(this.cfg.writtenFlags);
     this.getL(L_C); this.i32c(insn.pc); this.store32(OFF_EIP);
     this.getL(L_C); this.call(FN_STEP_ONE);
@@ -1364,6 +1470,15 @@ class WasmFuncEmitter {
     if (op === 0xD9) {
       if (m.reg === 0) { this.emitFpuGet(r); this.setL(L_F0); this.emitFpuPushF0(); return true; } // FLD st(i)
       if (m.reg === 1) { // FXCH st(i)
+        const k = this.vFpu.length;
+        if (r === 0) return true;
+        if (r < k) {
+          // Zero-instruction compile-time virtual register swap!
+          const tmp = this.vFpu[k - 1];
+          this.vFpu[k - 1] = this.vFpu[k - 1 - r];
+          this.vFpu[k - 1 - r] = tmp;
+          return true;
+        }
         this.emitFpuGet(0); this.setL(L_F1);
         this.emitFpuGet(r); this.setL(L_F0);
         this.emitFpuSetFromF0(0);
@@ -1418,6 +1533,7 @@ class WasmFuncEmitter {
       }
     }
     if (op === 0xDF && m.reg === 4 && r === 0) { // FNSTSW AX
+      this.emitFlushVFpu();
       // AX = (fpu_sw & ~0x3800) | ((fpu_top & 7) << 11)
       this.getL(L_EAX); this.i32c(~0xFFFF); this.op(0x71);
       this.getL(L_C); this.load32(OFF_FPU_SW); this.i32c(0xC7FF); this.op(0x71);
@@ -1651,11 +1767,13 @@ class WasmFuncEmitter {
   }
 
   emitBranchTo(targetPc, curPc, blockInsns) {
+    this.emitFlushVFpu();
     const targetIdx = this.cfg.blockIndexByPc.get(targetPc);
     if (targetIdx !== undefined && this.multiBlock) {
+      this.emitAddInsnCount(blockInsns);
       if (targetPc <= curPc) {
-        // Back-edge: check stop_insn budget so loops cannot exceed slice limit
-        this.emitAddInsnCount(blockInsns);
+        // Back-edge: flush accumulated insns and check stop_insn budget so loops cannot exceed slice limit
+        this.emitFlushInsnCount();
         this.getL(L_C); this.load64(OFF_INSN_COUNT);
         this.getL(L_STOP);
         this.op(0x5A); // i64.ge_u
@@ -1669,11 +1787,11 @@ class WasmFuncEmitter {
       this.br(this.depthToDispatch);
     } else {
       this.emitAddInsnCount(blockInsns);
-      const hleId = this._lookupHle(targetPc);
-      if (hleId !== undefined) {
+      const hle = this._lookupHle(targetPc);
+      if (hle !== undefined) {
         this.emitSyncOut(this.cfg.writtenFlags);
-        this.getL(L_C); this.i32c(targetPc + 3); this.store32(OFF_EIP);
-        this.getL(L_C); this.i32c(hleId); this.call(FN_EXEC_HLE);
+        this.getL(L_C); this.i32c(hle.fallEip); this.store32(OFF_EIP);
+        this.getL(L_C); this.i32c(hle.id); this.call(FN_EXEC_HLE);
         this.br(this.depthToExit);
         return;
       }
@@ -1681,7 +1799,7 @@ class WasmFuncEmitter {
       const slot = batchIdx === undefined && this.compiled ? this.compiled.get(targetPc) : undefined;
       if (batchIdx !== undefined || slot !== undefined) {
         this.emitSyncOut(this.cfg.writtenFlags);
-        this.getL(L_DEPTH); this.i32c(256); this.op(0x48); // i32.lt_s
+        this.getL(L_DEPTH); this.i32c(384); this.op(0x48); // i32.lt_s
         this.ifOp();
           this.getL(L_C); this.getL(L_STOP); this.getL(L_DEPTH); this.i32c(1); this.op(0x6A);
           if (batchIdx !== undefined) this.call(3 + batchIdx);
@@ -1705,6 +1823,7 @@ class WasmFuncEmitter {
         return;
 
       case 'hle':
+        this.emitFlushVFpu();
         this.emitAddInsnCount(blockInsns);
         this.emitSyncOut(this.cfg.writtenFlags);
         this.getL(L_C); this.i32c(insn.nextPc); this.store32(OFF_EIP);
@@ -1723,6 +1842,7 @@ class WasmFuncEmitter {
         return;
 
       case 'rep_str': {
+        this.emitFlushVFpu();
         // REP MOVSB (A4), MOVSD (A5), STOSB (AA), STOSD (AB)
         // Fast path when DF == 0 using WASM bulk-memory (memory.copy / memory.fill)!
         this.getL(L_EAX + 1); // ECX
@@ -1918,6 +2038,16 @@ class WasmFuncEmitter {
         this.getL(L_T0); this.i32c(2); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_PF);
         this.getL(L_T0); this.i32c(6); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_ZF);
         this.getL(L_T0); this.i32c(7); this.op(0x76); this.i32c(1); this.op(0x71); this.setL(L_SF);
+        return;
+      case 'lahf':
+        // AH = (SF << 7) | (ZF << 6) | (PF << 2) | 0x02 | CF
+        this.getL(L_EAX); this.i32c(~0xFF00); this.op(0x71);
+        this.getL(L_CF); this.i32c(2); this.op(0x72);
+        this.getL(L_PF); this.i32c(2); this.op(0x74); this.op(0x72);
+        this.getL(L_ZF); this.i32c(6); this.op(0x74); this.op(0x72);
+        this.getL(L_SF); this.i32c(7); this.op(0x74); this.op(0x72);
+        this.i32c(8); this.op(0x74); this.op(0x72);
+        this.setL(L_EAX);
         return;
 
       case 'push_r':
@@ -2312,16 +2442,12 @@ class WasmFuncEmitter {
 
       case 'call_rel':
       case 'call_rm': {
-        if (insn.kind === 'call_rm') {
-          this.emitReadRm32(m, seg); this.setL(L_T1);
-        }
-        this.i32c(insn.nextPc); this.setL(L_T0);
-        this.emitPush32FromStack();
-
-        // Check direct leaf inlining, direct HLE shortcut, direct intra-batch call, or direct table slot call!
+        // Check direct leaf inlining FIRST (pure integer leaf never touches FPU!)
         if (insn.kind === 'call_rel') {
           const leaf = this.leafCfgs ? this.leafCfgs.get(insn.target) : undefined;
           if (leaf && leaf.entryLiveFlags === 0 && (live & ~leaf.writtenFlags) === 0) {
+            this.i32c(insn.nextPc); this.setL(L_T0);
+            this.emitPush32FromStack();
             const bodyInsns = leaf.blocks[0].insns;
             const lastRet = bodyInsns[bodyInsns.length - 1];
             for (let li = 0; li < bodyInsns.length - 1; li++) {
@@ -2333,12 +2459,22 @@ class WasmFuncEmitter {
             this.emitAddInsnCount(bodyInsns.length);
             return;
           }
+        }
 
-          const hleId = this._lookupHle(insn.target);
-          if (hleId !== undefined) {
+        this.emitFlushVFpu();
+        if (insn.kind === 'call_rm') {
+          this.emitReadRm32(m, seg); this.setL(L_T1);
+        }
+        this.i32c(insn.nextPc); this.setL(L_T0);
+        this.emitPush32FromStack();
+
+        // Check direct HLE shortcut, direct intra-batch call, or direct table slot call!
+        if (insn.kind === 'call_rel') {
+          const hle = this._lookupHle(insn.target);
+          if (hle !== undefined) {
             this.emitSyncOut(0);
-            this.getL(L_C); this.i32c(insn.target + 3); this.store32(OFF_EIP);
-            this.getL(L_C); this.i32c(hleId); this.call(FN_EXEC_HLE);
+            this.getL(L_C); this.i32c(hle.fallEip); this.store32(OFF_EIP);
+            this.getL(L_C); this.i32c(hle.id); this.call(FN_EXEC_HLE);
             this.getL(L_C); this.load32(OFF_STOP_REASON);
             this.getL(L_C); this.load32(OFF_EIP); this.i32c(insn.nextPc); this.op(0x47);
             this.op(0x72);
@@ -2405,10 +2541,66 @@ class WasmFuncEmitter {
           }
         }
 
+        // Inline 1-probe hash lookup + direct call_indirect for indirect/virtual calls (call_rm)!
+        if (insn.kind === 'call_rm') {
+          this.emitSyncOut(0);
+          // L_T2 = ((L_T1 * 2654435761) >>> 15) << 2
+          this.getL(L_T1); this.i32c(2654435761 | 0); this.op(0x6C); // i32.mul
+          this.i32c(JIT_HT_SHIFT); this.op(0x76); // i32.shr_u
+          this.i32c(2); this.op(0x74); // i32.shl
+          this.teeL(L_T2);
+          // Check depth < 384 && keys[idx] == target && slot != 0 && slot != -1
+          this.load32(JIT_KEYS_ADDR); this.getL(L_T1); this.op(0x46); // key == target
+          this.getL(L_DEPTH); this.i32c(384); this.op(0x48); // depth < 384
+          this.op(0x71); // and
+          this.ifOp();
+            this.getL(L_T2); this.load32(JIT_SLOTS_ADDR); this.teeL(L_T3);
+            this.i32c(0); this.op(0x47); // slot != 0
+            this.getL(L_T3); this.i32c(-1); this.op(0x47); // slot != JIT_BLACKLIST
+            this.op(0x71);
+            this.ifOp();
+              this.getL(L_C); this.getL(L_STOP); this.getL(L_DEPTH); this.i32c(1); this.op(0x6A);
+              this.getL(L_T3); this.callIndirect(3, 0);
+            this.elseOp();
+              this.getL(L_C); this.getL(L_T1); this.i32c(insn.nextPc); this.getL(L_STOP); this.getL(L_DEPTH);
+              this.call(FN_JIT_CALL);
+            this.end();
+          this.elseOp();
+            this.getL(L_C); this.getL(L_T1); this.i32c(insn.nextPc); this.getL(L_STOP); this.getL(L_DEPTH);
+            this.call(FN_JIT_CALL);
+          this.end();
+          // Handle rare non-return / fallback / budget exhaustion
+          this.getL(L_C); this.load32(OFF_STOP_REASON);
+          this.getL(L_C); this.load32(OFF_EIP); this.i32c(insn.nextPc); this.op(0x47);
+          this.op(0x72);
+          this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x5A); // i64.ge_u
+          this.op(0x72);
+          this.ifOp();
+            this.getL(L_C); this.load32(OFF_STOP_REASON); this.op(0x45);
+            this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x54); // i64.lt_u
+            this.op(0x71);
+            this.ifOp();
+              this.getL(L_C); this.getL(L_C); this.load32(OFF_EIP);
+              this.i32c(insn.nextPc); this.getL(L_STOP); this.getL(L_DEPTH);
+              this.call(FN_JIT_CALL);
+            this.end();
+            this.getL(L_C); this.load32(OFF_STOP_REASON);
+            this.getL(L_C); this.load32(OFF_EIP); this.i32c(insn.nextPc); this.op(0x47);
+            this.op(0x72);
+            this.getL(L_C); this.load64(OFF_INSN_COUNT); this.getL(L_STOP); this.op(0x5A); // i64.ge_u
+            this.op(0x72);
+            this.ifOp();
+              this.br(this.depthToExit + 2);
+            this.end();
+          this.end();
+          this.emitSyncIn(live);
+          return;
+        }
+
         // General call via x86_jit_call(c, target, ret_eip, stop_insn, depth)
         this.emitSyncOut(0);
         this.getL(L_C);
-        if (insn.kind === 'call_rel') this.i32c(insn.target); else this.getL(L_T1);
+        this.i32c(insn.target);
         this.i32c(insn.nextPc);
         this.getL(L_STOP);
         this.getL(L_DEPTH);
@@ -2426,6 +2618,7 @@ class WasmFuncEmitter {
       }
 
       case 'ret':
+        this.emitFlushVFpu();
         this.emitPop32To(L_T0);
         if (insn.imm > 0) {
           this.getL(L_EAX + 4); this.i32c(insn.imm); this.op(0x6A); this.setL(L_EAX + 4);
@@ -2440,15 +2633,90 @@ class WasmFuncEmitter {
         this.emitBranchTo(insn.target, insn.pc, blockInsns);
         return;
 
-      case 'jmp_rm':
+      case 'jmp_rm': {
+        this.emitFlushVFpu();
+        if (insn.jumpTable && this.multiBlock) {
+          const jt = insn.jumpTable;
+          const len = jt.targets.length;
+          const biList = jt.targets.map((t) => {
+            const bi = this.cfg.blockIndexByPc.get(t);
+            return bi !== undefined ? bi : -1;
+          });
+          // Fast-path: bounds-checked native WebAssembly br_table switch dispatch!
+          this.getL(L_EAX + jt.reg); this.teeL(L_T0);
+          this.i32c(len); this.op(0x49); // i32.lt_u
+          this.ifOp();
+            this.i32c(-1); this.setL(L_T1);
+            this.block(); // $jtDone
+            if (len <= 32) {
+              for (let i = 0; i < len; i++) this.block();
+              this.getL(L_T0);
+              this.b.u8(0x0E); this.b.uleb(len);
+              for (let i = 0; i < len; i++) this.b.uleb(i);
+              this.b.uleb(len); // default -> $jtDone
+              for (let i = 0; i < len; i++) {
+                this.end();
+                this.i32c(biList[i]); this.setL(L_T1);
+                this.br(len - 1 - i); // -> $jtDone
+              }
+            } else {
+              // 2-level br_table (groups of 16) keeps max nesting depth <= 18 even for 256 cases!
+              const G = 16;
+              const M = Math.ceil(len / G);
+              for (let g = 0; g < M; g++) this.block();
+              this.getL(L_T0); this.i32c(4); this.op(0x76); // idx >> 4
+              this.b.u8(0x0E); this.b.uleb(M);
+              for (let g = 0; g < M; g++) this.b.uleb(g);
+              this.b.uleb(M); // default -> $jtDone
+              for (let g = 0; g < M; g++) {
+                this.end(); // closes $grp_g
+                const base = g * G;
+                const k = Math.min(G, len - base);
+                const remGroups = M - 1 - g;
+                for (let j = 0; j < k; j++) this.block();
+                this.getL(L_T0); this.i32c(15); this.op(0x71); // idx & 15
+                this.b.u8(0x0E); this.b.uleb(k);
+                for (let j = 0; j < k; j++) this.b.uleb(j);
+                this.b.uleb(k + remGroups); // default -> $jtDone
+                for (let j = 0; j < k; j++) {
+                  this.end();
+                  this.i32c(biList[base + j]); this.setL(L_T1);
+                  this.br((k - 1 - j) + remGroups); // -> $jtDone
+                }
+              }
+            }
+            this.end(); // $jtDone
+            this.getL(L_T1); this.i32c(0); this.op(0x4E); // i32.ge_s
+            this.ifOp();
+              this.emitAddInsnCount(blockInsns);
+              if (jt.targets.some((t) => t <= insn.pc)) {
+                this.emitFlushInsnCount();
+                this.getL(L_C); this.load64(OFF_INSN_COUNT);
+                this.getL(L_STOP); this.op(0x5A); // i64.ge_u
+                this.ifOp();
+                  this.emitSyncOut();
+                  this.getL(L_T0); this.i32c(2); this.op(0x74); this.load32(jt.tblAddr);
+                  this.setL(L_T2);
+                  this.getL(L_C); this.getL(L_T2); this.store32(OFF_EIP);
+                  this.br(this.depthToExit + 3);
+                this.end();
+              }
+              this.getL(L_T1); this.setL(L_PC);
+              this.br(this.depthToDispatch + 2);
+            this.end();
+          this.end();
+        }
+        // Fallback: out-of-bounds or non-switch indirect jmp exits JIT cleanly
         this.emitReadRm32(m, seg); this.setL(L_T0);
         this.emitAddInsnCount(blockInsns);
         this.emitSyncOut(this.cfg.writtenFlags);
         this.getL(L_C); this.getL(L_T0); this.store32(OFF_EIP);
         this.br(this.depthToExit);
         return;
+      }
 
       case 'jcc': {
+        this.emitFlushVFpu();
         const cc = (insn.op === 0x0F ? insn.op2 : insn.op) & 15;
         this.emitCond(cc);
         this.ifOp();
@@ -2482,25 +2750,28 @@ class WasmFuncEmitter {
   }
 
   emitBlockBody(block) {
+    this.vFpu.length = 0;
     const insns = block.insns;
     for (let i = 0; i < insns.length; i++) {
       const ins = insns[i];
       if (ins.kind === 'incdec_rm') this.emitIncDecRm(ins);
       else this.emitInsn(ins, insns.length);
     }
-    // If block did not end in a terminator, fall through to nextPc
+    // If block did not end in a terminator, flush virtual FPU and fall through to nextPc
     const last = insns[insns.length - 1];
     if (last && last.kind !== 'ret' && last.kind !== 'jmp_rel' && last.kind !== 'jmp_rm' && last.kind !== 'jcc' && last.kind !== 'hle') {
       this.emitBranchTo(last.nextPc, last.pc, insns.length);
+    } else {
+      this.vFpu.length = 0;
     }
   }
 
   buildBodyBytes() {
-    // Local declarations: 18 i32 (3..20), 1 i64 (21), 2 f64 (22..23), 2 f32 (24..25)
+    // Local declarations: 19 i32 (3..21), 1 i64 (22), 10 f64 (23..32), 2 f32 (33..34)
     this.b.uleb(4); // 4 local groups
-    this.b.uleb(18); this.b.u8(W_I32);
+    this.b.uleb(19); this.b.u8(W_I32);
     this.b.uleb(1);  this.b.u8(W_I64);
-    this.b.uleb(2);  this.b.u8(W_F64);
+    this.b.uleb(10); this.b.u8(W_F64);
     this.b.uleb(2);  this.b.u8(W_F32);
 
     this.emitSyncIn(this.cfg.entryLiveFlags);
@@ -2512,7 +2783,7 @@ class WasmFuncEmitter {
       this.depthToDispatch = 0;
       this.emitBlockBody(this.cfg.blocks[0]);
       this.end();
-    } else {
+    } else if (N <= 64) {
       this.i32c(0); this.setL(L_PC);
       this.block(); // $exit
       this.loop();  // $dispatch
@@ -2527,6 +2798,39 @@ class WasmFuncEmitter {
         this.depthToDispatch = N - 1 - bi;
         this.depthToExit = N - bi;
         this.emitBlockBody(this.cfg.blocks[bi]);
+      }
+      this.end(); // loop $dispatch
+      this.end(); // block $exit
+    } else {
+      // 2-level br_table dispatch (groups of 32) keeps WASM nesting depth <= 66 even for 1024 blocks!
+      const G = 32;
+      const M = Math.ceil(N / G);
+      this.i32c(0); this.setL(L_PC);
+      this.block(); // $exit
+      this.loop();  // $dispatch
+      for (let g = 0; g < M; g++) this.block(); // $grp_{M-1} .. $grp_0
+      this.getL(L_PC); this.i32c(5); this.op(0x76); // L_PC >> 5
+      this.b.u8(0x0E); // br_table
+      this.b.uleb(M);
+      for (let g = 0; g < M; g++) this.b.uleb(g);
+      this.b.uleb(M + 1); // default -> $exit
+      for (let g = 0; g < M; g++) {
+        this.end(); // closes $grp_g
+        const base = g * G;
+        const k = Math.min(G, N - base);
+        const remGroups = M - 1 - g;
+        for (let j = 0; j < k; j++) this.block(); // $b_{k-1} .. $b_0
+        this.getL(L_PC); this.i32c(31); this.op(0x71); // L_PC & 31
+        this.b.u8(0x0E); // br_table
+        this.b.uleb(k);
+        for (let j = 0; j < k; j++) this.b.uleb(j);
+        this.b.uleb(k + remGroups + 1); // default -> $exit
+        for (let j = 0; j < k; j++) {
+          this.end(); // closes $b_j
+          this.depthToDispatch = (k - 1 - j) + remGroups;
+          this.depthToExit = this.depthToDispatch + 1;
+          this.emitBlockBody(this.cfg.blocks[base + j]);
+        }
       }
       this.end(); // loop $dispatch
       this.end(); // block $exit
@@ -2751,6 +3055,15 @@ export class DynamicX86Jit {
         this.failed.add(eip);
         core.x86_jit_blacklist(eip);
         return null;
+      }
+      if (u8[eip] === 0xE9 && eip + 5 <= memLimit) {
+        const rel = (u8[eip + 1] | (u8[eip + 2] << 8) | (u8[eip + 3] << 16) | (u8[eip + 4] << 24)) | 0;
+        const stub = (eip + 5 + rel) >>> 0;
+        if (stub >= 0x01910000 && stub + 3 < 0x01914000 && u8[stub] === 0x0F && u8[stub + 1] === 0x3F) {
+          this.failed.add(eip);
+          core.x86_jit_blacklist(eip);
+          return null;
+        }
       }
       const maxEnd = this._findMaxEnd(eip);
       const cfg = discoverCFG(u8, eip, memLimit, maxEnd);

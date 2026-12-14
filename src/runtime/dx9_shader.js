@@ -47,6 +47,7 @@ function f32FromU32(u) {
 export function usageToAttrLoc(usage, usageIndex) {
   switch (usage) {
     case 0: return usageIndex === 0 ? 0 : 10; // POSITION0 / POSITION1
+    case 9: return 0; // POSITIONT (pre-transformed RHW position)
     case 1: return 12; // BLENDWEIGHT
     case 2: return 13; // BLENDINDICES
     case 3: return usageIndex === 0 ? 1 : 11; // NORMAL0 / NORMAL1
@@ -58,7 +59,7 @@ export function usageToAttrLoc(usage, usageIndex) {
   }
 }
 
-export function compileDx9ShaderToGlsl(tokens) {
+export function compileDx9ShaderToGlsl(tokens, shadowSamplerMask = 0) {
   if (!tokens || tokens.length < 2) return null;
   const ver = tokens[0] >>> 0;
   const isPS = (ver >>> 16) === 0xFFFF;
@@ -76,8 +77,12 @@ export function compileDx9ShaderToGlsl(tokens) {
   const psInMap = new Map();  // SM3.0 PS v# -> GLSL varying name ('v_color0', 'v_tex0', ...)
   const defs = []; // { reg, vals: [f,f,f,f] }
   const defis = []; // { reg, vals: [i0,i1,i2,i3] }
+  const defbs = []; // { reg, val: 0|1 }
   let usesAddr = false;
+  let usesLoopReg = false;
   let usesDepthOut = false;
+  let usesPtsOut = false;
+  let usesVpos = false;
   let maxConst = 0;
 
   const lines = [];
@@ -102,9 +107,15 @@ export function compileDx9ShaderToGlsl(tokens) {
       const prefix = isVS ? 'u_vc' : 'u_pc';
       const maxC = isVS ? 255 : 223;
       if (relTok !== null) {
-        usesAddr = true;
-        const sw = SWIZ_CH[(relTok >>> 16) & 3];
-        base = `${prefix}[clamp(${rn} + int(a0.${sw}), 0, ${maxC})]`;
+        const relRt = getRegType(relTok);
+        if (relRt === 15) {
+          usesLoopReg = true;
+          base = `${prefix}[clamp(${rn} + aL, 0, ${maxC})]`;
+        } else {
+          usesAddr = true;
+          const sw = SWIZ_CH[(relTok >>> 16) & 3];
+          base = `${prefix}[clamp(${rn} + int(a0.${sw}), 0, ${maxC})]`;
+        }
         maxConst = Math.max(maxConst, maxC + 1);
       } else {
         const clamped = Math.min(rn, maxC);
@@ -114,11 +125,19 @@ export function compileDx9ShaderToGlsl(tokens) {
     } else if (rt === 3) {
       if (isVS) { usesAddr = true; base = 'a0'; }
       else { usedTexCoords.add(rn); base = major < 2 ? `t_out_${rn}` : `v_tex${Math.min(9, rn)}`; }
+    } else if (rt === 15) {
+      usesLoopReg = true;
+      base = 'vec4(float(aL))';
     } else if (rt === 10) {
       if (!usedSamplers.has(rn)) usedSamplers.set(rn, '2D');
       base = `u_samp${rn}`;
     } else if (rt === 17) {
-      base = rn === 0 ? 'gl_FragCoord' : 'vec4(gl_FrontFacing ? 1.0 : -1.0)';
+      if (rn === 0) {
+        usesVpos = true;
+        base = 'vec4(floor(gl_FragCoord.x), floor(u_rtParams.z > 0.5 ? gl_FragCoord.y : (u_rtParams.y - gl_FragCoord.y)), gl_FragCoord.z, 1.0 / gl_FragCoord.w)';
+      } else {
+        base = 'vec4(gl_FrontFacing ? 1.0 : -1.0)';
+      }
     }
 
     const sw = getSwizzleStr(tok);
@@ -132,6 +151,8 @@ export function compileDx9ShaderToGlsl(tokens) {
       case 5: expr = `(-((${expr}) * 2.0 - 1.0))`; break;
       case 6: expr = `(1.0 - (${expr}))`; break;
       case 7: expr = `((${expr}) * 2.0)`; break;
+      case 8: expr = `((${expr}) / (((${base}).z == 0.0) ? 1e-6 : (${base}).z))`; break;
+      case 9: expr = `((${expr}) / (((${base}).w == 0.0) ? 1e-6 : (${base}).w))`; break;
       case 11: expr = `abs(${expr})`; break;
       case 12: expr = `(-abs(${expr}))`; break;
     }
@@ -149,6 +170,7 @@ export function compileDx9ShaderToGlsl(tokens) {
     if (rt === 4) {
       if (rn === 0) return 'oPos';
       if (rn === 1) return 'oFog';
+      usesPtsOut = true;
       return 'oPts';
     }
     if (rt === 5) { usedColors.add(rn); return `v_color${Math.min(1, rn)}`; }
@@ -176,8 +198,15 @@ export function compileDx9ShaderToGlsl(tokens) {
     else if (shift === 2) val = `((${val}) * 4.0)`;
     else if (shift === 3) val = `((${val}) * 8.0)`;
     else if (shift === 15) val = `((${val}) * 0.5)`;
+    else if (shift === 14) val = `((${val}) * 0.25)`;
+    else if (shift === 13) val = `((${val}) * 0.125)`;
     if (sat) val = `clamp(${val}, 0.0, 1.0)`;
-    if (dst === 'oFog' || dst === 'oPts' || dst === 'oDepth') {
+    if (dst === 'oFog') {
+      lines.push(`  v_fog = (${val}).x;`);
+      return;
+    }
+    if (dst === 'oPts' || dst === 'oDepth') {
+      if (dst === 'oPts') usesPtsOut = true;
       lines.push(`  ${dst} = (${val}).x;`);
       return;
     }
@@ -210,7 +239,7 @@ export function compileDx9ShaderToGlsl(tokens) {
       case 2: case 3: case 5: case 8: case 9: case 10: case 11: case 12: case 13: case 17: case 20: case 21: case 22: case 23: case 24: case 32: case 33: return 3;
       case 4: case 18: case 80: case 88: case 90: return 4;
       case 65: return 1; // TEXKILL
-      case 66: return major >= 2 ? 3 : 1; // TEXLD / TEX
+      case 66: return major >= 2 ? 3 : (minor >= 4 ? 2 : 1); // TEXLD / TEX
       default: return 0;
     }
   }
@@ -256,7 +285,7 @@ export function compileDx9ShaderToGlsl(tokens) {
         // SM3.0 PS input declarations: dcl_texcoordN v#, dcl_colorN v#
         if (usage === 10) { const ci = Math.min(1, usageIdx); usedColors.add(ci); psInMap.set(rn, `v_color${ci}`); }
         else if (usage === 5) { const ti = Math.min(9, usageIdx); usedTexCoords.add(ti); psInMap.set(rn, `v_tex${ti}`); }
-        else if (usage === 11) psInMap.set(rn, 'vec4(1.0)');
+        else if (usage === 11) psInMap.set(rn, 'vec4(v_fog)');
         else { const ti = Math.min(9, rn); usedTexCoords.add(ti); psInMap.set(rn, `v_tex${ti}`); }
       } else if (isPS && rt === 3) {
         usedTexCoords.add(rn);
@@ -291,9 +320,9 @@ export function compileDx9ShaderToGlsl(tokens) {
       const iTok = idx < nextIdx ? (tokens[idx++] >>> 0) : 0;
       const inum = iTok & 0xF;
       const ipfx = isVS ? 'u_vic' : 'u_pic';
-      usesAddr = true;
-      lines.push(`  for (int _li_${idx} = 0; _li_${idx} < clamp(${ipfx}[${inum}].x, 0, 16); _li_${idx}++) {`);
-      lines.push(`    a0.x = float(${ipfx}[${inum}].y + _li_${idx} * ${ipfx}[${inum}].z);`);
+      usesLoopReg = true;
+      lines.push(`  for (int _li_${idx} = 0; _li_${idx} < clamp(${ipfx}[${inum}].x, 0, 255); _li_${idx}++) {`);
+      lines.push(`    aL = ${ipfx}[${inum}].y + _li_${idx} * ${ipfx}[${inum}].z;`);
       idx = nextIdx;
       continue;
     }
@@ -302,7 +331,7 @@ export function compileDx9ShaderToGlsl(tokens) {
       const iTok = idx < nextIdx ? (tokens[idx++] >>> 0) : 0;
       const inum = iTok & 0xF;
       const ipfx = isVS ? 'u_vic' : 'u_pic';
-      lines.push(`  for (int _ri_${idx} = 0; _ri_${idx} < clamp(${ipfx}[${inum}].x, 0, 16); _ri_${idx}++) {`);
+      lines.push(`  for (int _ri_${idx} = 0; _ri_${idx} < clamp(${ipfx}[${inum}].x, 0, 255); _ri_${idx}++) {`);
       idx = nextIdx;
       continue;
     }
@@ -333,7 +362,14 @@ export function compileDx9ShaderToGlsl(tokens) {
       idx = nextIdx;
       continue;
     }
-    if (op === 47) { idx = nextIdx; continue; } // DEFB
+    if (op === 47) { // DEFB b#, bool
+      const dstTok = tokens[idx++] >>> 0;
+      const rn = dstTok & 0xF;
+      const val = (tokens[idx++] >>> 0) ? 1 : 0;
+      defbs.push({ reg: rn, val });
+      idx = nextIdx;
+      continue;
+    }
     if (op === 48) { // DEFI i#, i0, i1, i2, i3
       const dstTok = tokens[idx++] >>> 0;
       const rn = dstTok & 0x7FF;
@@ -367,10 +403,15 @@ export function compileDx9ShaderToGlsl(tokens) {
       case 14: case 78: { const s0 = readSrcParam(nextIdx); assignDst(dstTok, `vec4(exp2((${s0}).x))`); break; } // EXP/EXPP
       case 15: case 79: { const s0 = readSrcParam(nextIdx); assignDst(dstTok, `vec4(log2(max(abs((${s0}).x), 1e-6)))`); break; } // LOG/LOGP
       case 32: { const s0 = readSrcParam(nextIdx), s1 = readSrcParam(nextIdx); assignDst(dstTok, `vec4(pow(max(abs((${s0}).x), 1e-6), (${s1}).x))`); break; } // POW
+      case 17: { // DST: (1, s0.y * s1.y, s0.z, s1.w)
+        const s0 = readSrcParam(nextIdx), s1 = readSrcParam(nextIdx);
+        assignDst(dstTok, `vec4(1.0, (${s0}).y * (${s1}).y, (${s0}).z, (${s1}).w)`);
+        break;
+      }
       case 18: { const s0 = readSrcParam(nextIdx), s1 = readSrcParam(nextIdx), s2 = readSrcParam(nextIdx); assignDst(dstTok, `mix(${s2}, ${s1}, ${s0})`); break; } // LRP
       case 19: { const s0 = readSrcParam(nextIdx); assignDst(dstTok, `fract(${s0})`); break; } // FRC
       case 35: { const s0 = readSrcParam(nextIdx); assignDst(dstTok, `abs(${s0})`); break; } // ABS
-      case 36: { const s0 = readSrcParam(nextIdx); assignDst(dstTok, `vec4(normalize((${s0}).xyz), 1.0)`); break; } // NRM
+      case 36: { const s0 = readSrcParam(nextIdx); assignDst(dstTok, `((${s0}) * inversesqrt(max(dot((${s0}).xyz, (${s0}).xyz), 1e-12)))`); break; } // NRM (NaN-safe!)
       case 33: { const s0 = readSrcParam(nextIdx), s1 = readSrcParam(nextIdx); assignDst(dstTok, `vec4(cross((${s0}).xyz, (${s1}).xyz), 0.0)`); break; } // CRS
       case 37: { const s0 = readSrcParam(nextIdx); assignDst(dstTok, `vec4(cos((${s0}).x), sin((${s0}).x), 0.0, 1.0)`); break; } // SINCOS
       case 16: { // LIT
@@ -413,8 +454,11 @@ export function compileDx9ShaderToGlsl(tokens) {
           const kind = usedSamplers.get(sn);
           const proj = (inst & 0x00010000) !== 0;
           const bias = (inst & 0x00020000) !== 0;
+          const isShadow = (shadowSamplerMask & (1 << sn)) !== 0;
           if (kind === 'CUBE') {
             assignDst(dstTok, bias ? `texture(u_samp${sn}, (${coord}).xyz, (${coord}).w)` : `texture(u_samp${sn}, (${coord}).xyz)`);
+          } else if (isShadow) {
+            assignDst(dstTok, proj ? `vec4(textureProj(u_samp${sn}, (${coord}).xyzw))` : `vec4(texture(u_samp${sn}, (${coord}).xyz))`);
           } else if (proj) {
             assignDst(dstTok, `textureProj(u_samp${sn}, (${coord}).xyw)`);
           } else if (bias) {
@@ -482,6 +526,15 @@ export function compileDx9ShaderToGlsl(tokens) {
     }
   }
 
+  if (defbs.length > 0) {
+    const boolPrefix = isVS ? 'u_vbc' : 'u_pbc';
+    const defbMap = new Map(defbs.map((d) => [d.reg, String(d.val)]));
+    const reBool = new RegExp(`${boolPrefix}\\[(\\d+)\\]`, 'g');
+    for (let i = 0; i < lines.length; i++) {
+      lines[i] = lines[i].replace(reBool, (m, num) => defbMap.get(Number(num)) ?? m);
+    }
+  }
+
   // Compute exact minimum constant register array size needed by this shader!
   const maxAllowed = isVS ? 256 : 224;
   let constCount = 0;
@@ -511,6 +564,10 @@ export function compileDx9ShaderToGlsl(tokens) {
     if (constCount > 0) out.push(`uniform vec4 u_vc[${constCount}];`);
     out.push(`uniform int u_vbc[16];`);
     out.push(`uniform ivec4 u_vic[16];`);
+    out.push(`uniform float u_flipY;`);
+    for (const [sn, kind] of usedSamplers.entries()) {
+      out.push(`uniform ${kind === 'CUBE' ? 'samplerCube' : 'sampler2D'} u_samp${sn};`);
+    }
     const usedLocs = new Set();
     for (const [rn, info] of usedInputs.entries()) {
       let loc = info.loc;
@@ -524,32 +581,42 @@ export function compileDx9ShaderToGlsl(tokens) {
     }
     for (let i = 0; i < 2; i++) out.push(`out vec4 v_color${i};`);
     for (let i = 0; i < 10; i++) out.push(`out vec4 v_tex${i};`);
+    out.push(`out float v_fog;`);
     out.push('void main() {');
     out.push('  vec4 oPos = vec4(0.0, 0.0, 0.0, 1.0);');
-    out.push('  float oFog = 1.0; float oPts = 1.0;');
+    out.push('  v_fog = 1.0; float oPts = 1.0;');
     for (let i = 0; i < 2; i++) out.push(`  v_color${i} = vec4(1.0);`);
     for (let i = 0; i < 10; i++) out.push(`  v_tex${i} = vec4(0.0);`);
     if (usesAddr) out.push('  vec4 a0 = vec4(0.0);');
+    if (usesLoopReg) out.push('  int aL = 0;');
     for (const r of usedTemps) out.push(`  vec4 r${r} = vec4(0.0);`);
     out.push(...lines);
-    // D3D9 [0, w] clip Z -> WebGL2 [-w, w] clip Z
+    // D3D9 [0, w] clip Z -> WebGL2 [-w, w] clip Z, and Y-flip for offscreen RTTs (u_flipY = -1.0)
     out.push('  oPos.z = oPos.z * 2.0 - oPos.w;');
+    out.push('  oPos.y *= u_flipY;');
     out.push('  gl_Position = oPos;');
+    if (usesPtsOut) out.push('  gl_PointSize = oPts;');
     out.push('}');
   } else {
     if (constCount > 0) out.push(`uniform vec4 u_pc[${constCount}];`);
     out.push(`uniform int u_pbc[16];`);
     out.push(`uniform ivec4 u_pic[16];`);
+    if (major < 3) out.push(`uniform vec4 u_fogColor;`);
+    if (usesVpos) out.push(`uniform vec4 u_rtParams;`);
     for (const [sn, kind] of usedSamplers.entries()) {
-      out.push(`uniform ${kind === 'CUBE' ? 'samplerCube' : 'sampler2D'} u_samp${sn};`);
+      const isShadow = (shadowSamplerMask & (1 << sn)) !== 0;
+      const declType = kind === 'CUBE' ? 'samplerCube' : (isShadow ? 'sampler2DShadow' : 'sampler2D');
+      out.push(`uniform ${declType} u_samp${sn};`);
     }
     for (let i = 0; i < 2; i++) out.push(`in vec4 v_color${i};`);
     for (let i = 0; i < 10; i++) out.push(`in vec4 v_tex${i};`);
+    out.push(`in float v_fog;`);
     out.push('out vec4 fragColor;');
     out.push('void main() {');
     out.push('  vec4 oC0 = vec4(1.0);');
     if (usesDepthOut) out.push('  float oDepth = gl_FragCoord.z;');
     if (usesAddr) out.push('  vec4 a0 = vec4(0.0);');
+    if (usesLoopReg) out.push('  int aL = 0;');
     for (const r of usedTemps) out.push(`  vec4 r${r} = vec4(0.0);`);
     if (major < 2) {
       for (const t of usedTexCoords) out.push(`  vec4 t_out_${t} = v_tex${t};`);
@@ -560,6 +627,10 @@ export function compileDx9ShaderToGlsl(tokens) {
     } else {
       out.push('  fragColor = oC0;');
     }
+    if (major < 3) {
+      out.push('  if (u_fogColor.a > 0.5) fragColor.rgb = mix(u_fogColor.rgb, fragColor.rgb, clamp(v_fog, 0.0, 1.0));');
+    }
+    if (usesDepthOut) out.push('  gl_FragDepth = oDepth;');
     out.push('}');
   }
 

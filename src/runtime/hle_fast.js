@@ -913,6 +913,29 @@ export function installFastHleHooks(runtime) {
     log(`[HLE] Patched ${label} (0x${va.toString(16)}) -> in-WASM C opcode #${hleId}`);
   };
 
+  // Patch a guarded in-WASM C HLE via 5-byte trampoline in 0x01911000..0x01914000 so
+  // rare fallback paths (e.g. buffer resize, NaN/Inf) seamlessly execute the displaced prologue!
+  const HLE_TRAMP_BASE = 0x01911000;
+  let trampOff = 0;
+  const patchWasmHleTrampoline = (va, hleId, displaceLen, label) => {
+    if (displaceLen < 5 || trampOff + 32 > 0x3000) return;
+    const stub = HLE_TRAMP_BASE + trampOff;
+    trampOff += 32;
+    mem.w8(stub + 0, 0x0F);
+    mem.w8(stub + 1, 0x3F);
+    mem.w8(stub + 2, hleId);
+    for (let i = 0; i < displaceLen; i++) {
+      mem.w8(stub + 3 + i, mem.r8(va + i));
+    }
+    const jmpBackPos = stub + 3 + displaceLen;
+    mem.w8(jmpBackPos, 0xE9);
+    mem.w32(jmpBackPos + 1, ((va + displaceLen) - (jmpBackPos + 5)) | 0);
+    mem.w8(va, 0xE9);
+    mem.w32(va + 1, (stub - (va + 5)) | 0);
+    for (let i = 5; i < displaceLen; i++) mem.w8(va + i, 0x90);
+    log(`[HLE] Patched ${label} (0x${va.toString(16)}) -> guarded in-WASM C opcode #${hleId}`);
+  };
+
   // Patch a 5-byte x86 JMP rel32 to a JS cdecl thunk
   const patchCdecl = (va, name, fn) => {
     const thunkAddr = thunks.register('HLE_FAST', name, () => {
@@ -998,6 +1021,32 @@ export function installFastHleHooks(runtime) {
   }
   if (mem.r32(0x008e5610) === 0xec83eed9 && mem.r32(0x008e5614) === 0x0c51d824) {
     patchWasmHle(0x008e5610, 73, 'GmBoxAligned::Include');
+  }
+
+  // 5d. Guarded trampoline HLEs (fall through cleanly on Resize / NaN / edge cases!)
+  if (mem.r32(0x0096a6c0) === 0x8b08ec83 && mem.r32(0x0096a6c4) === 0x530c2444) {
+    patchWasmHleTrampoline(0x0096a6c0, 70, 7, 'CDx9StateBlock::SetShaderConstantF');
+  }
+  if (mem.r32(0x0090f3a0) === 0x00140cb8 && mem.r32(0x0090f3a4) === 0x5656e800) {
+    patchWasmHleTrampoline(0x0090f3a0, 46, 5, 'CFastRadixSort::Sort');
+  }
+  if (mem.r32(0x009c1b40) === 0xdd0cec83 && mem.r32(0x009c1b44) === 0xade82414) {
+    patchWasmHleTrampoline(0x009c1b40, 49, 6, '__CIsqrt');
+  }
+  if (mem.r32(0x009c9980) === 0x51ec8b55 && mem.r32(0x009c9984) === 0xbe565351) {
+    patchWasmHleTrampoline(0x009c9980, 50, 5, '__floor_default');
+  }
+  if (mem.r32(0x009c1f1b) === 0xdd0cec83 && mem.r32(0x009c1f1f) === 0xd2e82414) {
+    patchWasmHleTrampoline(0x009c1f1b, 51, 6, '__CIcos_default');
+  }
+  if (mem.r32(0x009c204b) === 0xdd0cec83 && mem.r32(0x009c204f) === 0xa2e82414) {
+    patchWasmHleTrampoline(0x009c204b, 65, 6, '__CIsin_default');
+  }
+  if (mem.r32(0x009c85cc) === 0x53ec8b55 && mem.r32(0x009c85d0) === 0x006a5756) {
+    patchWasmHleTrampoline(0x009c85cc, 52, 5, '__modf_default');
+  }
+  if (mem.r32(0x009c26cc) === 0xaff83d83 && mem.r32(0x009c26d0) === 0x740000d7) {
+    patchWasmHleTrampoline(0x009c26cc, 74, 7, '__CIexp');
   }
 
   // 6. miniLZO _lzo1x_decompress_safe (0x0090fc00): 8b 44 24 04 8b 4c 24 08

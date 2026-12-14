@@ -624,7 +624,24 @@ extern double js_now(void);
 #define D3D9_OFF_VS_CONSTB_VER 0x0028u
 #define D3D9_OFF_PS_CONSTB_VER 0x002Cu
 #define D3D9_OFF_VP_VER        0x0030u
+#define D3D9_OFF_DIRTY_MASK    0x0034u
+#define D3D9_OFF_VS_DIRTY_RNG  0x0038u
+#define D3D9_OFF_PS_DIRTY_RNG  0x003Cu
 #define D3D9_OFF_TEXTURES      0x0040u
+
+#define D3D9_DIRTY_RS          (1u << 0)
+#define D3D9_DIRTY_SHADER      (1u << 1)
+#define D3D9_DIRTY_VS_CONST    (1u << 2)
+#define D3D9_DIRTY_PS_CONST    (1u << 3)
+#define D3D9_DIRTY_TEX         (1u << 4)
+#define D3D9_DIRTY_SS          (1u << 5)
+#define D3D9_DIRTY_VP_RT       (1u << 6)
+#define D3D9_DIRTY_VB_IB_DECL  (1u << 7)
+#define D3D9_DIRTY_MISC        (1u << 8)
+
+static inline void d3d9_mark_dirty(uint32_t bit) {
+    *(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_DIRTY_MASK) |= bit;
+}
 #define D3D9_OFF_STREAMS       0x0080u
 #define D3D9_OFF_RS            0x0140u
 #define D3D9_OFF_SS            0x0540u
@@ -927,7 +944,9 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
         case HLE_D3D_SET_VS: {
             uint32_t esp = c->gpr[REG_ESP];
             if (mem_r32(c, esp + 4u) == *(const uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_ACTIVE_DEV)) {
-                *(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VS_PTR) = mem_r32(c, esp + 8u);
+                uint32_t v = mem_r32(c, esp + 8u);
+                uint32_t *slot = (uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VS_PTR);
+                if (*slot != v) { *slot = v; d3d9_mark_dirty(D3D9_DIRTY_SHADER); }
                 hle_stdcall_ret(c, 0u, 2u);
             }
             return;
@@ -935,7 +954,9 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
         case HLE_D3D_SET_PS: {
             uint32_t esp = c->gpr[REG_ESP];
             if (mem_r32(c, esp + 4u) == *(const uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_ACTIVE_DEV)) {
-                *(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_PS_PTR) = mem_r32(c, esp + 8u);
+                uint32_t v = mem_r32(c, esp + 8u);
+                uint32_t *slot = (uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_PS_PTR);
+                if (*slot != v) { *slot = v; d3d9_mark_dirty(D3D9_DIRTY_SHADER); }
                 hle_stdcall_ret(c, 0u, 2u);
             }
             return;
@@ -943,8 +964,10 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
         case HLE_D3D_SET_VDECL: {
             uint32_t esp = c->gpr[REG_ESP];
             if (mem_r32(c, esp + 4u) == *(const uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_ACTIVE_DEV)) {
-                *(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VDECL_PTR) = mem_r32(c, esp + 8u);
-                *(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_FVF) = 0u;
+                uint32_t v = mem_r32(c, esp + 8u);
+                uint32_t *s1 = (uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VDECL_PTR);
+                uint32_t *s2 = (uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_FVF);
+                if (*s1 != v || *s2 != 0u) { *s1 = v; *s2 = 0u; d3d9_mark_dirty(D3D9_DIRTY_VB_IB_DECL); }
                 hle_stdcall_ret(c, 0u, 2u);
             }
             return;
@@ -952,8 +975,10 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
         case HLE_D3D_SET_FVF: {
             uint32_t esp = c->gpr[REG_ESP];
             if (mem_r32(c, esp + 4u) == *(const uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_ACTIVE_DEV)) {
-                *(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_FVF) = mem_r32(c, esp + 8u);
-                *(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VDECL_PTR) = 0u;
+                uint32_t v = mem_r32(c, esp + 8u);
+                uint32_t *s1 = (uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_FVF);
+                uint32_t *s2 = (uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VDECL_PTR);
+                if (*s1 != v || *s2 != 0u) { *s1 = v; *s2 = 0u; d3d9_mark_dirty(D3D9_DIRTY_VB_IB_DECL); }
                 hle_stdcall_ret(c, 0u, 2u);
             }
             return;
@@ -961,7 +986,9 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
         case HLE_D3D_SET_IB: {
             uint32_t esp = c->gpr[REG_ESP];
             if (mem_r32(c, esp + 4u) == *(const uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_ACTIVE_DEV)) {
-                *(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_IB_PTR) = mem_r32(c, esp + 8u);
+                uint32_t v = mem_r32(c, esp + 8u);
+                uint32_t *slot = (uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_IB_PTR);
+                if (*slot != v) { *slot = v; d3d9_mark_dirty(D3D9_DIRTY_VB_IB_DECL); }
                 hle_stdcall_ret(c, 0u, 2u);
             }
             return;
@@ -971,9 +998,13 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
             if (mem_r32(c, esp + 4u) == *(const uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_ACTIVE_DEV)) {
                 uint32_t st = mem_r32(c, esp + 8u) & 15u;
                 uint32_t *dst = (uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_STREAMS) + st * 3u;
-                dst[0] = mem_r32(c, esp + 12u); /* vbPtr */
-                dst[1] = mem_r32(c, esp + 16u); /* offset */
-                dst[2] = mem_r32(c, esp + 20u); /* stride */
+                uint32_t vb = mem_r32(c, esp + 12u);
+                uint32_t off = mem_r32(c, esp + 16u);
+                uint32_t str = mem_r32(c, esp + 20u);
+                if (dst[0] != vb || dst[1] != off || dst[2] != str) {
+                    dst[0] = vb; dst[1] = off; dst[2] = str;
+                    d3d9_mark_dirty(D3D9_DIRTY_VB_IB_DECL);
+                }
                 hle_stdcall_ret(c, 0u, 5u);
             }
             return;
@@ -983,7 +1014,9 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
             if (mem_r32(c, esp + 4u) == *(const uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_ACTIVE_DEV)) {
                 uint32_t stage = mem_r32(c, esp + 8u);
                 if (stage < 16u) {
-                    ((uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_TEXTURES))[stage] = mem_r32(c, esp + 12u);
+                    uint32_t v = mem_r32(c, esp + 12u);
+                    uint32_t *slot = &((uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_TEXTURES))[stage];
+                    if (*slot != v) { *slot = v; d3d9_mark_dirty(D3D9_DIRTY_TEX); }
                     hle_stdcall_ret(c, 0u, 3u);
                 }
             }
@@ -994,7 +1027,12 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
             if (mem_r32(c, esp + 4u) == *(const uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_ACTIVE_DEV)) {
                 uint32_t state = mem_r32(c, esp + 8u);
                 if (state < 256u) {
-                    ((uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_RS))[state] = mem_r32(c, esp + 12u);
+                    uint32_t v = mem_r32(c, esp + 12u);
+                    uint32_t *slot = &((uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_RS))[state];
+                    if (*slot != v) {
+                        *slot = v;
+                        d3d9_mark_dirty((state == 15u || state == 25u) ? (D3D9_DIRTY_RS | D3D9_DIRTY_SHADER) : D3D9_DIRTY_RS);
+                    }
                     hle_stdcall_ret(c, 0u, 3u);
                 }
             }
@@ -1006,7 +1044,9 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                 uint32_t stage = mem_r32(c, esp + 8u);
                 uint32_t type  = mem_r32(c, esp + 12u);
                 if (stage < 16u && type < 16u) {
-                    ((uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_SS))[(stage << 4) | type] = mem_r32(c, esp + 16u);
+                    uint32_t v = mem_r32(c, esp + 16u);
+                    uint32_t *slot = &((uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_SS))[(stage << 4) | type];
+                    if (*slot != v) { *slot = v; d3d9_mark_dirty(D3D9_DIRTY_SS); }
                     hle_stdcall_ret(c, 0u, 4u);
                 }
             }
@@ -1027,6 +1067,7 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                             __builtin_memcpy((void *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VS_CONST_F + start * 16u),
                                              (const void *)(uintptr_t)ptr, bytes);
                             (*(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VS_CONST_VER))++;
+                            d3d9_mark_dirty(D3D9_DIRTY_VS_CONST);
                         }
                         hle_stdcall_ret(c, 0u, 4u);
                     }
@@ -1051,6 +1092,7 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                             __builtin_memcpy((void *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_PS_CONST_F + start * 16u),
                                              (const void *)(uintptr_t)ptr, bytes);
                             (*(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_PS_CONST_VER))++;
+                            d3d9_mark_dirty(D3D9_DIRTY_PS_CONST);
                         }
                         hle_stdcall_ret(c, 0u, 4u);
                     }
@@ -1074,16 +1116,22 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                     __builtin_memcpy((void *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_TRANSFORMS + (uint32_t)slot * 64u),
                                      (const void *)(uintptr_t)ptr, 64);
                     *(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_XFORM_MASK) |= (1u << (uint32_t)slot);
+                    d3d9_mark_dirty(D3D9_DIRTY_MISC);
                     hle_stdcall_ret(c, 0u, 3u);
                 }
             }
             return;
         }
-        case HLE_D3D_QUERY_ISSUE:
+        case HLE_D3D_QUERY_ISSUE: {
+            uint32_t self = mem_r32(c, c->gpr[REG_ESP] + 4u);
+            if (check_addr(c, self, 8u) && mem_r32(c, self + 4u) == 9u) return; /* OCCLUSION -> JS WebGL2 query */
             hle_stdcall_ret(c, 0u, 2u);
             return;
+        }
         case HLE_D3D_QUERY_GETDATA: {
             uint32_t esp = c->gpr[REG_ESP];
+            uint32_t self = mem_r32(c, esp + 4u);
+            if (check_addr(c, self, 8u) && mem_r32(c, self + 4u) == 9u) return; /* OCCLUSION -> JS WebGL2 query */
             uint32_t p   = mem_r32(c, esp + 8u);
             uint32_t sz  = mem_r32(c, esp + 12u);
             if (p != 0u && sz >= 4u && check_addr(c, p, 4u)) {
@@ -1435,6 +1483,7 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                             __builtin_memcpy((void *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VS_CONST_I + start * 16u),
                                              (const void *)(uintptr_t)ptr, bytes);
                             (*(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VS_CONSTI_VER))++;
+                            d3d9_mark_dirty(D3D9_DIRTY_MISC);
                         }
                         hle_stdcall_ret(c, 0u, 4u);
                     }
@@ -1455,7 +1504,10 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                     if (n == 0u || check_addr(c, ptr, n * 4u)) {
                         int32_t *dst = (int32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VS_CONST_B);
                         for (uint32_t i = 0; i < n; i++) dst[start + i] = mem_r32(c, ptr + i * 4u) ? 1 : 0;
-                        if (n > 0u) (*(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VS_CONSTB_VER))++;
+                        if (n > 0u) {
+                            (*(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VS_CONSTB_VER))++;
+                            d3d9_mark_dirty(D3D9_DIRTY_MISC);
+                        }
                         hle_stdcall_ret(c, 0u, 4u);
                     }
                 } else {
@@ -1475,7 +1527,10 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                     if (n == 0u || check_addr(c, ptr, n * 4u)) {
                         int32_t *dst = (int32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_PS_CONST_B);
                         for (uint32_t i = 0; i < n; i++) dst[start + i] = mem_r32(c, ptr + i * 4u) ? 1 : 0;
-                        if (n > 0u) (*(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_PS_CONSTB_VER))++;
+                        if (n > 0u) {
+                            (*(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_PS_CONSTB_VER))++;
+                            d3d9_mark_dirty(D3D9_DIRTY_MISC);
+                        }
                         hle_stdcall_ret(c, 0u, 4u);
                     }
                 } else {
@@ -1491,6 +1546,7 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                 uint32_t type  = mem_r32(c, esp + 12u);
                 if (stage < 8u && type < 32u) {
                     ((uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_TSS))[(stage << 5) | type] = mem_r32(c, esp + 16u);
+                    d3d9_mark_dirty(D3D9_DIRTY_MISC | D3D9_DIRTY_SHADER);
                     hle_stdcall_ret(c, 0u, 4u);
                 }
             }
@@ -1504,6 +1560,7 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                     __builtin_memcpy((void *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VIEWPORT),
                                      (const void *)(uintptr_t)ptr, 24);
                     (*(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + D3D9_OFF_VP_VER))++;
+                    d3d9_mark_dirty(D3D9_DIRTY_VP_RT);
                     hle_stdcall_ret(c, 0u, 2u);
                 }
             }
@@ -1770,6 +1827,7 @@ static inline void exec_hle_op(CpuState *c, uint8_t id) {
                     __builtin_memcpy((void *)(uintptr_t)(D3D9_STATE_ADDR + off + reg0 * 16u),
                                      (const void *)(uintptr_t)(src + first * 16u), n2 * 16u);
                     (*(uint32_t *)(uintptr_t)(D3D9_STATE_ADDR + ver))++;
+                    d3d9_mark_dirty(pipe == 0u ? D3D9_DIRTY_VS_CONST : D3D9_DIRTY_PS_CONST);
                 }
             }
             c->gpr[REG_ESP] = esp + 4u;

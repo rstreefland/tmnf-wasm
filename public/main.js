@@ -28,6 +28,7 @@ const btnAudio = document.getElementById('btnAudio');
 const btnFullscreen = document.getElementById('btnFullscreen');
 const btnPause = document.getElementById('btnPause');
 const selRes = document.getElementById('selRes');
+const optAutoRes = document.getElementById('optAutoRes');
 const optCustomGroup = document.getElementById('optCustomGroup');
 const optCustomAction = document.getElementById('optCustomAction');
 const customResPopover = document.getElementById('customResPopover');
@@ -75,21 +76,66 @@ const savedRelay = (params.get('relay') ?? localStorage.getItem('tmnf_relay') ??
 function parseWxH(str) {
   const m = String(str || '').trim().match(/^(\d{3,4})\s*[x×]\s*(\d{3,4})$/i);
   if (!m) return null;
-  const width = parseInt(m[1], 10);
-  const height = parseInt(m[2], 10);
+  // Direct3D 9 / TmForever.exe requires even dimensions (odd heights cause mode fallback!)
+  const width = parseInt(m[1], 10) & ~1;
+  const height = parseInt(m[2], 10) & ~1;
   if (width < 320 || width > 7680 || height < 240 || height > 4320) return null;
   return { width, height };
 }
 
-function getDefaultPresetRes() {
-  const sw = Math.round(window.screen?.width || 0);
-  const sh = Math.round(window.screen?.height || 0);
+// Detect exact fullscreen Retina resolution (below-notch 16:10 on notched MacBooks so fullscreen has zero black bars)
+function resolveAutoResolution() {
+  const sw = Math.round(window.screen?.width || 1920);
+  const sh = Math.round(window.screen?.height || 1080);
+  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
   const logical = `${sw}x${sh}`;
-  if (selRes && Array.from(selRes.options).some((o) => o.value === logical && o.value !== 'custom')) {
-    return logical;
+  // Apple Silicon notched displays: hardware fullscreen below camera notch is exact 16:10 Retina
+  if (dpr >= 1.5) {
+    if (logical === '1512x982' || logical === '1800x1169' || logical === '1352x878' || logical === '1147x745' || logical === '1512x945' || logical === '1800x1125') {
+      return { width: 3024, height: 1890, retina: true };
+    }
+    if (logical === '1728x1117' || logical === '2056x1329' || logical === '1496x967' || logical === '1312x848' || logical === '1728x1080') {
+      return { width: 3456, height: 2160, retina: true };
+    }
+    if (logical === '1440x932' || logical === '1710x1107' || logical === '1280x828' || logical === '1440x900') {
+      return { width: 2880, height: 1800, retina: true };
+    }
+    if (logical === '1470x956' || logical === '1280x832' || logical === '1024x666') {
+      return { width: 2560, height: 1600, retina: true };
+    }
   }
-  return '1920x1080';
+  let w = Math.round(sw * dpr) & ~1;
+  let h = Math.round(sh * dpr) & ~1;
+  // Cap auto resolution to 4K UHD bounds while preserving exact aspect ratio
+  if (w > 3840 || h > 2160) {
+    const scale = Math.min(3840 / w, 2160 / h);
+    w = Math.round(w * scale) & ~1;
+    h = Math.round(h * scale) & ~1;
+  }
+  w = Math.max(640, w);
+  h = Math.max(480, h);
+  return { width: w, height: h, retina: dpr >= 1.5 };
 }
+
+function updateAutoResLabel() {
+  if (!optAutoRes) return;
+  const a = resolveAutoResolution();
+  optAutoRes.textContent = `Auto (${a.width}×${a.height}${a.retina ? ' Retina' : ''})`;
+}
+updateAutoResLabel();
+
+// Migrate legacy notched / More Space saved presets cleanly to Retina 16:10 presets
+const LEGACY_RES_MAP = {
+  '1800x1169': '3024x1890',
+  '1512x982': '3024x1890',
+  '1512x945': '3024x1890',
+  '1728x1117': '3456x2160',
+  '1792x1120': '3456x2160',
+  '1710x1107': '2880x1800',
+  '1440x932': '2880x1800',
+  '1470x956': '2560x1600',
+};
+const migratedSavedRes = LEGACY_RES_MAP[savedRes] || savedRes;
 
 function ensureCustomOption(w, h) {
   if (!optCustomGroup || !optCustomAction) return null;
@@ -106,19 +152,21 @@ function ensureCustomOption(w, h) {
 }
 
 if (selRes) {
-  if (savedRes && Array.from(selRes.options).some((o) => o.value === savedRes && o.value !== 'custom')) {
-    selRes.value = savedRes;
+  if (!migratedSavedRes || migratedSavedRes === 'auto') {
+    selRes.value = 'auto';
+  } else if (Array.from(selRes.options).some((o) => o.value === migratedSavedRes && o.value !== 'custom')) {
+    selRes.value = migratedSavedRes;
   } else {
-    const parsed = parseWxH(savedRes);
+    const parsed = parseWxH(migratedSavedRes);
     if (parsed) {
       ensureCustomOption(parsed.width, parsed.height);
       selRes.value = `${parsed.width}x${parsed.height}`;
     } else {
-      selRes.value = getDefaultPresetRes();
+      selRes.value = 'auto';
     }
   }
 }
-let lastConfirmedRes = selRes?.value || '1920x1080';
+let lastConfirmedRes = selRes?.value || 'auto';
 if (selQuality && Array.from(selQuality.options).some((o) => o.value === savedQuality)) selQuality.value = savedQuality;
 if (selAA && Array.from(selAA.options).some((o) => o.value === savedAA)) selAA.value = savedAA;
 if (inputRelay) inputRelay.value = savedRelay;
@@ -198,9 +246,9 @@ btnClearRelay?.addEventListener('click', () => {
 });
 
 function getSelectedConfig() {
-  const rawVal = selRes?.value || '1920x1080';
+  const rawVal = selRes?.value || 'auto';
   const resVal = rawVal === 'custom' ? lastConfirmedRes : rawVal;
-  const parsed = parseWxH(resVal) || { width: 1920, height: 1080 };
+  const parsed = resVal === 'auto' ? resolveAutoResolution() : (parseWxH(resVal) || resolveAutoResolution());
   const width = parsed.width;
   const height = parsed.height;
   const quality = selQuality?.value || 'pc2';
@@ -209,11 +257,33 @@ function getSelectedConfig() {
   return { resVal, width, height, quality, aa, relayUrl };
 }
 
+function updateFullscreenFit() {
+  if (!document.fullscreenElement) {
+    canvas.classList.remove('fs-fill');
+    return;
+  }
+  const cw = canvas.width || 16;
+  const ch = canvas.height || 10;
+  const vw = window.innerWidth || 16;
+  const vh = window.innerHeight || 10;
+  const cAspect = cw / ch;
+  const vAspect = vw / vh;
+  // Eliminate tiny black bars caused by macOS camera-notch safe-area differences (<= 4.5% aspect delta)
+  const relDiff = Math.abs(vAspect - cAspect) / vAspect;
+  canvas.classList.toggle('fs-fill', relDiff <= 0.045);
+}
+
 function applyCanvasSize(w, h) {
   canvas.width = w;
   canvas.height = h;
   canvas.style.setProperty('--aspect', `${w} / ${h}`);
+  updateFullscreenFit();
 }
+document.addEventListener('fullscreenchange', updateFullscreenFit);
+window.addEventListener('resize', () => {
+  updateAutoResLabel();
+  updateFullscreenFit();
+});
 {
   const cfg = getSelectedConfig();
   applyCanvasSize(cfg.width, cfg.height);
@@ -257,12 +327,14 @@ function closeCustomResPopover(restoreSelection = true) {
 }
 
 function applyCustomResolution() {
-  const w = parseInt(inputCustomW?.value || '', 10);
-  const h = parseInt(inputCustomH?.value || '', 10);
-  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 320 || w > 7680 || h < 240 || h > 4320) {
+  const rawW = parseInt(inputCustomW?.value || '', 10);
+  const rawH = parseInt(inputCustomH?.value || '', 10);
+  if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 320 || rawW > 7680 || rawH < 240 || rawH > 4320) {
     if (customResErr) customResErr.textContent = 'Enter a width (320–7680) and height (240–4320).';
     return;
   }
+  const w = rawW & ~1;
+  const h = rawH & ~1;
   const val = `${w}x${h}`;
   // If it matches an existing preset option, select that preset; otherwise use Custom (WxH)
   const existingPreset = selRes && Array.from(selRes.options).find(
@@ -594,12 +666,24 @@ async function launch() {
       appendLog(`[VFS] Seeded Config\\checksum.txt (${(checksumXml.length / 1024).toFixed(1)} KB) for instant skin scan.`);
     }
 
-    // Restore persisted user profiles, medals, replays, and settings from OPFS
+    // Restore persisted user profiles, medals, replays, and settings from OPFS.
+    // Regenerate Config/Default.SystemConfig.Gbx whenever resolution, quality, or AA changes
+    // so TmForever.exe always boots at the exact selected display mode & shader tier!
+    const sysCfgSig = `${cfg.width}x${cfg.height}:${cfg.quality}:${cfg.aa}`;
+    const prevSysCfgSig = localStorage.getItem('tmnf_syscfg_sig') || '';
+    const resetSysCfg = prevSysCfgSig !== sysCfgSig;
+    if (resetSysCfg) {
+      localStorage.setItem('tmnf_syscfg_sig', sysCfgSig);
+      removeUserDataFile('Config/Default.SystemConfig.Gbx').catch(() => {});
+    }
     if (savedUserFiles.length > 0) {
+      let restored = 0;
       for (const f of savedUserFiles) {
+        if (resetSysCfg && f.path.toLowerCase() === 'config/default.systemconfig.gbx') continue;
         vfs.writeMemFile('C:\\Users\\Player\\Documents\\TmForever\\' + f.path.replace(/\//g, '\\'), f.bytes);
+        restored++;
       }
-      appendLog(`[OPFS] Restored ${savedUserFiles.length} saved profile/medal files.`);
+      appendLog(`[OPFS] Restored ${restored} saved profile/medal files${resetSysCfg ? ' (regenerating SystemConfig for new display/quality settings)' : ''}.`);
     }
     const USER_PREFIX = 'c:\\users\\player\\documents\\tmforever\\';
     const toUserRel = (winPath) => {
@@ -690,9 +774,9 @@ async function launch() {
               continue;
             }
             if (runtime.win32.msgQueue.length > 0) break;
-            // Non-presenting CPU bursts (track decompression/build) or active asset-streaming frames:
-            // keep bursting up to 60ms per rAF so track loads finish near-instantly!
-            if (!presented || loadingAssets) continue;
+            // Non-presenting CPU bursts (track decompression/build) or low-draw asset-streaming frames:
+            // keep bursting up to 60ms per rAF so track loads finish near-instantly without stuttering live 3D MP races!
+            if (!presented || (loadingAssets && frameDraws <= 100)) continue;
             // Interactive menu/3D race frame: yield after presenting for smooth 60 FPS + low input latency
             if (frameDraws > 22) break;
           } while (performance.now() - tickStart < 60 && !runtime.win32.exited);
