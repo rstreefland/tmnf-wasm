@@ -88,11 +88,6 @@ function getDefaultPresetRes() {
   if (selRes && Array.from(selRes.options).some((o) => o.value === logical && o.value !== 'custom')) {
     return logical;
   }
-  const dpr = Math.max(1, window.devicePixelRatio || 1);
-  const physical = `${Math.round(sw * dpr)}x${Math.round(sh * dpr)}`;
-  if (selRes && Array.from(selRes.options).some((o) => o.value === physical && o.value !== 'custom')) {
-    return physical;
-  }
   return '1920x1080';
 }
 
