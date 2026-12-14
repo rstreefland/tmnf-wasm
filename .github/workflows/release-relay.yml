@@ -27,7 +27,7 @@ jobs:
           mkdir -p /tmp/cosmocc
           curl -fSL https://cosmo.zip/pub/cosmocc/cosmocc.zip -o /tmp/cosmocc.zip
           unzip -q /tmp/cosmocc.zip -d /tmp/cosmocc
-          find /tmp/cosmocc -type f \( -path '*/bin/*' -o -path '*/libexec/*' \) -exec chmod +x {} +
+          find /tmp/cosmocc -type f \( -path '*/bin/*' -o -path '*/libexec/*' -o -name '*.com' -o -name '*.elf' \) -exec chmod +x {} +
           # Install APE binfmt_misc loader on Linux runner so APE binaries execute natively
           if [ -f /tmp/cosmocc/bin/ape-x86_64.elf ]; then
             sudo cp /tmp/cosmocc/bin/ape-x86_64.elf /usr/bin/ape
@@ -37,11 +37,12 @@ jobs:
             sudo sh -c 'echo ":APE:M::MZqFpD::/usr/bin/ape:" > /proc/sys/fs/binfmt_misc/register' 2>/dev/null || true
             sudo sh -c 'echo ":APE-jart:M::jartsr::/usr/bin/ape:" > /proc/sys/fs/binfmt_misc/register' 2>/dev/null || true
           fi
+          export PATH="/tmp/cosmocc/bin:$PATH"
           echo "/tmp/cosmocc/bin" >> "$GITHUB_PATH"
-          /tmp/cosmocc/bin/cosmocc --version
+          cosmocc --version
           # Smoke test dual-arch compilation
           printf 'int main(void){return 0;}\n' > /tmp/cosmo_smoke.c
-          /tmp/cosmocc/bin/cosmocc /tmp/cosmo_smoke.c -o /tmp/cosmo_smoke.com
+          cosmocc /tmp/cosmo_smoke.c -o /tmp/cosmo_smoke.com || { find /tmp/cosmocc -maxdepth 4 -name '*ld*'; exit 1; }
           /tmp/cosmo_smoke.com
 
       - name: Build mbedTLS 2.28.9 (TLS 1.0..1.2) + tmnf-relay.com (Fat x86_64 + arm64 APE)
