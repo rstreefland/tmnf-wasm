@@ -11,8 +11,8 @@ A **100% static, zero-server, clean-room** WebAssembly + WebGL2 + Web Audio runt
    - Pre-generates TrackMania's `Config\checksum.txt` directly from the installer's embedded MD5 table so skin scanning is instant on launch.
    - Persists extracted files and player saves (profiles, medals, replays) in the browser's **Origin Private File System (OPFS)** so repeat launches boot immediately.
 
-2. **Service Worker Byte-Range VFS (`public/sw.js` + `src/runtime/browser_vfs.js`)**
-   - Intercepts `/__opfs__/gamedata/*` requests (including synchronous byte-range XHRs) and streams HTTP `206 Partial Content` slices straight out of OPFS — no server and no COOP/COEP headers required.
+2. **OPFS Byte-Range VFS (`src/runtime/opfs_store.js` + `src/runtime/browser_vfs.js`)**
+   - Streams byte ranges directly from disk-backed OPFS `File` handles via `File.slice()` + Blob URLs (zero Service Worker dependency, zero COOP/COEP headers, minimal memory footprint).
 
 3. **Clean-Room x86-32 WASM Core + Dynamic Browser JIT (`src/wasm/x86_core.c` + `src/runtime/x86_jit.js`)**
    - `public/wasm/x86_core.wasm` (~110 KB) is a 100% clean-room x86-32 + x87 FPU + SSE/SSE2 emulator + generic HLE accelerator.
@@ -21,9 +21,9 @@ A **100% static, zero-server, clean-room** WebAssembly + WebGL2 + Web Audio runt
 4. **Direct3D 9 → WebGL2, DirectInput → DOM, OpenAL → Web Audio**
    - Full D3D9 SM2.0/SM3.0 HLSL/ASM shader transpilation to GLSL ES 3.00, hardware MSAA + 16× AF, low-latency capture-phase input, and streaming Web Audio.
 
-5. **Optional Online Multiplayer Relay (`relay.mjs`)**
+5. **Optional Online Multiplayer Relay (`src/relay/tmnf_relay.c` / `tmnf-relay.com`)**
    - Offline mode (Solo Campaign, Time Attack, Track Editor, Replays, Hotseat) works with **zero server** on GitHub Pages.
-   - Because browsers cannot open raw TCP/UDP/TLS 1.0 sockets, optional online multiplayer can be enabled by running the zero-asset relay (`npm run relay`) locally or on a VPS and entering its URL under **Mode: Online (Relay)**.
+   - Because browsers cannot open raw TCP/UDP/TLS 1.0 sockets, optional online multiplayer can be enabled via **Set up online gameplay** in the launch modal: download the single universal [`tmnf-relay.com`](https://github.com/rstreefland/tmnf-wasm/releases/latest/download/tmnf-relay.com) binary (an Actually Portable Executable compiled with Cosmopolitan Libc + mbedTLS 2.28 that runs natively on Windows, macOS Apple Silicon & Intel, Linux x64/arm64, and BSDs), run it, and paste the printed Relay URL (`http://127.0.0.1:8090`). You can also run the Node.js relay (`npm run relay`).
 
 ## Development & Deployment
 
